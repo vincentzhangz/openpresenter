@@ -136,7 +136,17 @@ pub(crate) fn start_ndi_output(
     // The broadcast follows the resolution of its own output, so what
     // leaves the machine matches the projector it is paired with.
     let (width, height) = crate::ui::compositor::screen_resolution(w, id);
-    match NdiOutputLoop::start(&source_name, width, height, frame_rate, publish) {
+    // The sound of the show is the process bus. A machine without an audio
+    // device still broadcasts its picture; the missing sound is logged
+    // rather than used to refuse the broadcast.
+    let audio = match crate::media::AudioBus::global() {
+        Ok(bus) => Some(bus),
+        Err(e) => {
+            log::warn!("[ndi] no audio bus; the broadcast carries no sound: {e}");
+            None
+        }
+    };
+    match NdiOutputLoop::start(&source_name, width, height, frame_rate, publish, audio) {
         Ok(ndi) => {
             let slide = w
                 .presenting

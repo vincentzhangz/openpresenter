@@ -1,11 +1,26 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{FrameRate, NdiSender};
 use crate::Result;
 use crate::domain::Slide;
+use crate::media::AudioBus;
+use crate::media::bus::{AudioReader, SAMPLE_RATE};
 use crate::media::decoder::RgbaFrame;
 use crate::render::{FrameSlot, Overlay, RenderPipeline, SlidePlayer, StyleOverride};
+
+/// The samples in one audio frame sent to NDI, per channel.
+///
+/// 1024 is the frame the SDK's own examples send; the receiver reassembles
+/// the stream from frames of this size.
+const AUDIO_FRAME_SAMPLES: usize = 1024;
+
+/// The most sound one tick may send.
+///
+/// A tick that was late sends the sound that piled up, but a broadcast that
+/// stalled for a second does not replay the whole second into the receiver:
+/// the ring has already dropped what nobody was there to read.
+const AUDIO_MAX_PER_TICK: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub enum OutputCommand {
@@ -70,13 +85,16 @@ impl NdiOutputLoop {
     ///
     /// `publish` names the screen the broadcast belongs to and the slot its
     /// frames are published into, so the operator's preview can show exactly
-    /// what leaves the machine.
+    /// what leaves the machine. `audio` is the bus the show plays on: the
+    /// broadcast then carries the sound the room hears. Without one the
+    /// stream is the picture alone.
     pub fn start(
         source_name: &str,
         width: u32,
         height: u32,
         frame_rate: FrameRate,
         publish: Option<(String, Arc<FrameSlot>)>,
+        audio: Option<Arc<AudioBus>>,
     ) -> Result<Self> {
         // The frame rate comes from the settings, so it can be nonsense: a
         // zero would make the interval infinite, and the sender would spin
@@ -85,6 +103,7 @@ impl NdiOutputLoop {
         let frame_interval = Duration::from_secs_f32(1.0 / fps);
 
         let sender = NdiSender::new(source_name.to_string(), width, height, frame_rate)?;
+        let audio = audio.map(|bus| bus.reader());
 
         let state = Arc::new(Mutex::new(OutputState {
             command: OutputCommand::BlackScreen,
@@ -103,7 +122,16 @@ impl NdiOutputLoop {
 
         let state_clone = Arc::clone(&state);
         tokio::spawn(async move {
-            output_task(sender, state_clone, frame_interval, fps, publish, stop_rx).await;
+            output_task(
+                sender,
+                state_clone,
+                frame_interval,
+                fps,
+                publish,
+                audio,
+                stop_rx,
+            )
+            .await;
         });
 
         Ok(Self {
@@ -231,6 +259,7 @@ async fn output_task(
     frame_interval: Duration,
     fps: f32,
     publish: Option<(String, Arc<FrameSlot>)>,
+    mut audio: Option<AudioReader>,
     mut stop_rx: tokio::sync::oneshot::Receiver<()>,
 ) {
     let width = sender.width();
@@ -251,6 +280,14 @@ async fn output_task(
     // broadcast that has never shown a slide still has to send a frame, or
     // the receiver shows a lost picture instead of black.
     let mut black_drawn = false;
+
+    // The sound is paced by the wall clock, not by the video frames: a still
+    // slide sends no new picture, and the receiver has to keep hearing the
+    // show. One scratch buffer holds a tick's worth of interleaved samples
+    // and is grown when a late tick has more to send.
+    let audio_started = Instant::now();
+    let mut audio_sent: u64 = 0;
+    let mut audio_scratch: Vec<f32> = Vec::new();
 
     loop {
         // The sender is stopped when the signal arrives *or* when the
@@ -368,6 +405,108 @@ async fn output_task(
             }
         }
 
+        // The sound goes out with the picture. A receiver that hears the
+        // room can put the broadcast straight on air.
+        if let Some(reader) = audio.as_mut() {
+            send_bus_audio(
+                &mut sender,
+                reader,
+                audio_started,
+                &mut audio_sent,
+                &mut audio_scratch,
+            );
+        }
+
         tokio::time::sleep(frame_interval).await;
+    }
+}
+
+/// Send the sound the bus produced since the last tick.
+///
+/// The bus rings the samples as the device plays them, so the reader is on
+/// the show's own clock. A tick that arrives late sends what piled up — up
+/// to a second of it — and a tick that finds nothing pads with silence, so
+/// the receiver's audio stream stays as long as the broadcast does.
+fn send_bus_audio(
+    sender: &mut NdiSender,
+    reader: &mut AudioReader,
+    started: Instant,
+    sent: &mut u64,
+    scratch: &mut Vec<f32>,
+) {
+    let channels = crate::media::bus::CHANNELS;
+    let frames = frames_due(started.elapsed(), *sent);
+    if frames == 0 {
+        return;
+    }
+    *sent += frames as u64;
+
+    let samples = frames * channels;
+    if scratch.len() < samples {
+        scratch.resize(samples, 0.0);
+    }
+    let read = reader.read(&mut scratch[..samples]);
+    // What the bus did not have yet is silence: the stream keeps its length
+    // even when nothing is playing.
+    scratch[read..samples].fill(0.0);
+
+    for chunk in scratch[..samples].chunks(AUDIO_FRAME_SAMPLES * channels) {
+        sender.send_audio(chunk, SAMPLE_RATE);
+    }
+}
+
+/// How many frames of sound one tick owes the broadcast.
+///
+/// The count is on the wall clock — `elapsed` since the sender started minus
+/// the frames already sent — so a late tick catches up and an early one
+/// sends nothing. A tick is never made to send more than
+/// [`AUDIO_MAX_PER_TICK`]: the ring has already dropped what nobody read,
+/// and a receiver that was paused for a while does not want the backlog
+/// replayed at once.
+fn frames_due(elapsed: Duration, sent: u64) -> usize {
+    let rate = f64::from(SAMPLE_RATE);
+    // The elapsed time is a float, so a tick of exactly 1/30 s can land a
+    // hair under 1600 frames; the count is rounded to the nearest frame so
+    // a steady tick does not lose one sample every frame.
+    let due = (elapsed.as_secs_f64() * rate).round() as u64;
+    let max_frames = (AUDIO_MAX_PER_TICK.as_secs_f64() * rate).round() as u64;
+    due.saturating_sub(sent).min(max_frames) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sound goes out on the wall clock, not on the video ticks.
+    #[test]
+    fn a_tick_owes_the_sound_that_was_played_since_the_last_one() {
+        let one_frame = Duration::from_secs_f64(1.0 / 30.0);
+        assert_eq!(frames_due(one_frame, 0), 1600);
+        assert_eq!(frames_due(one_frame, 1600), 0, "nothing new to send");
+        assert_eq!(
+            frames_due(Duration::from_millis(0), 0),
+            0,
+            "the first tick has no sound behind it"
+        );
+    }
+
+    /// A stalled tick catches up, but only by a second.
+    #[test]
+    fn a_stalled_tick_does_not_replay_the_whole_stall() {
+        assert_eq!(
+            frames_due(Duration::from_secs(10), 0),
+            SAMPLE_RATE as usize,
+            "at most a second of the backlog is sent"
+        );
+        assert_eq!(
+            frames_due(Duration::from_secs(10), 470_000),
+            10_000,
+            "only the frames that were not sent yet are owed"
+        );
+        assert_eq!(
+            frames_due(Duration::from_secs(10), 480_000),
+            0,
+            "a sender that is up to date owes nothing"
+        );
     }
 }

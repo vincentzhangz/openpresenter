@@ -2,8 +2,8 @@
 //!
 //! A service is recorded the same way every week, so the settings are
 //! chosen once and kept: the folder the take goes into, the name it is
-//! given, the frame rate it is made at, and whether the operator is asked
-//! before the recording stops.
+//! given, the frame rate it is made at, whether the take carries the room's
+//! sound, and whether the operator is asked before the recording stops.
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -39,6 +39,8 @@ pub enum Message {
     FpsChanged(u32),
     /// The operator turned the confirmation on or off.
     ToggleConfirm(bool),
+    /// The operator turned the take's sound on or off.
+    ToggleAudio(bool),
     /// The operator picked the codec the take is made in.
     SetCodec(crate::config::CaptureCodec),
 }
@@ -102,6 +104,12 @@ pub(crate) fn update(w: &mut MainWindow, msg: Message, cx: &mut Context<MainWind
         Message::ToggleConfirm(confirm) => {
             if let Some(preset) = config.active_preset_mut() {
                 preset.confirm_before_stopping = confirm;
+                save(w, cx);
+            }
+        }
+        Message::ToggleAudio(record) => {
+            if let Some(preset) = config.active_preset_mut() {
+                preset.record_audio = record;
                 save(w, cx);
             }
         }
@@ -352,6 +360,42 @@ pub fn view(w: &mut MainWindow, cx: &mut Context<MainWindow>) -> Div {
                         .child("Codec:"),
                 )
                 .child(codecs),
+        );
+
+        // The sound. Every source the app plays is mixed on the audio bus,
+        // so the take holds what the room heard.
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::c(theme::TEXT_SECONDARY))
+                        .child("Record Sound"),
+                )
+                .child(
+                    Button::new("capture-audio")
+                        .label(if preset.record_audio { "On" } else { "Off" })
+                        .ghost()
+                        .xsmall()
+                        .when(preset.record_audio, |button| button.primary())
+                        .on_click(cx.listener(|w, _, window, cx| {
+                            let record = !w
+                                .app_config
+                                .capture
+                                .active_preset()
+                                .map(|preset| preset.record_audio)
+                                .unwrap_or(true);
+                            w.handle_message(
+                                RootMessage::CaptureSettings(Message::ToggleAudio(record)),
+                                window,
+                                cx,
+                            );
+                        })),
+                ),
         );
 
         // The confirmation.

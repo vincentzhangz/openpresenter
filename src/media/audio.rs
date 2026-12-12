@@ -1,10 +1,10 @@
+use crate::media::AudioBus;
 use rodio::decoder::DecoderError;
 use rodio::source::SeekError;
-use rodio::{
-    Decoder as RodioDecoder, DeviceSinkBuilder, DeviceSinkError, MixerDeviceSink, Player, Source,
-};
+use rodio::{Decoder as RodioDecoder, DeviceSinkError, Player, Source};
 use std::fs::File;
 use std::io::BufReader;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A failure in the audio playback layer.
@@ -16,6 +16,10 @@ pub enum AudioError {
     /// The audio output device could not be opened.
     #[error("{0}")]
     Output(#[source] DeviceSinkError),
+
+    /// The bus has no output device (a null bus).
+    #[error("the audio bus has no output")]
+    NoOutput,
 
     /// The file could not be opened.
     #[error("open '{path}': {source}")]
@@ -57,7 +61,11 @@ type DecodedSource = (Box<dyn rodio::Source<Item = f32> + Send>, Option<Duration
 
 pub struct AudioPlayer {
     player: Player,
-    _sink: MixerDeviceSink,
+    /// The bus the track is playing on.
+    ///
+    /// The bus owns the device, so a player keeps it alive for as long as
+    /// the track exists.
+    _bus: Arc<AudioBus>,
     volume: f32,
     looping: bool,
     path: Option<String>,
@@ -66,12 +74,22 @@ pub struct AudioPlayer {
 }
 
 impl AudioPlayer {
+    /// A player on the process's bus.
+    ///
+    /// A track on the bus is heard together with every other track, and the
+    /// recorder takes the sum — the soundtrack of a clip and the audio
+    /// dock's song no longer take turns on the device.
     pub fn new() -> Result<Self, AudioError> {
-        let sink = DeviceSinkBuilder::open_default_sink().map_err(AudioError::Output)?;
-        let player = Player::connect_new(sink.mixer());
+        let bus = AudioBus::global().map_err(AudioError::Output)?;
+        Self::on(bus)
+    }
+
+    /// A player on the given bus.
+    pub(crate) fn on(bus: Arc<AudioBus>) -> Result<Self, AudioError> {
+        let player = bus.track().ok_or(AudioError::NoOutput)?;
         Ok(Self {
             player,
-            _sink: sink,
+            _bus: bus,
             volume: 1.0,
             looping: false,
             path: None,

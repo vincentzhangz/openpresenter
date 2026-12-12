@@ -6,8 +6,25 @@ use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use ffmpeg_next as ffmpeg;
+use ffmpeg_next::channel_layout::ChannelLayout;
 use ffmpeg_next::format::Pixel;
+use ffmpeg_next::format::Sample;
 use ffmpeg_next::software::scaling;
+use ffmpeg_next::util::format::sample::Type;
+
+use crate::media::{AudioBus, AudioReader};
+
+/// The sample rate of a take's sound: the bus's own.
+const AUDIO_SAMPLE_RATE: u32 = crate::media::bus::SAMPLE_RATE;
+
+/// The channels of a take's sound.
+const AUDIO_CHANNELS: usize = crate::media::bus::CHANNELS;
+
+/// The samples in one AAC frame, per channel.
+const AUDIO_FRAME_SAMPLES: usize = 1024;
+
+/// The bit rate of a take's sound.
+const AUDIO_BIT_RATE: usize = 192_000;
 
 /// A frame as the compositor produced it: tightly packed BGRA.
 pub struct RawFrame {
@@ -56,6 +73,7 @@ impl RecordingSession {
         height: u32,
         fps: u32,
         codec: crate::config::CaptureCodec,
+        audio: Option<Arc<AudioBus>>,
     ) -> anyhow::Result<Self> {
         let path = output_path.as_ref().to_path_buf();
         let (tx, rx) = mpsc::sync_channel::<EncoderMsg>(64);
@@ -67,7 +85,7 @@ impl RecordingSession {
             // message only reaches the terminal, and the terminal is gone
             // when the operator reports the problem.
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                encoder_thread_body(path_clone, width, height, fps, codec, rx)
+                encoder_thread_body(path_clone, width, height, fps, codec, audio, rx)
             })) {
                 Ok(result) => result,
                 Err(_) => Err(anyhow!("the encoder panicked")),
@@ -209,12 +227,170 @@ fn drain_encoder(
     Ok(())
 }
 
+/// The sound of a take: the bus's mix, framed for the AAC encoder.
+///
+/// The bus rings the samples as the device plays them; this holds a
+/// frame-sized buffer in front of the encoder, so a reader that is a moment
+/// ahead or behind does not shorten or stretch the take.
+struct AudioTrack {
+    encoder: ffmpeg::codec::encoder::Audio,
+    stream_index: usize,
+    stream_time_base: ffmpeg::Rational,
+    reader: AudioReader,
+    /// Interleaved samples that have been read from the bus but not framed.
+    pending: Vec<f32>,
+    /// Where the reader's samples land before they are moved to `pending`.
+    scratch: Vec<f32>,
+    /// The first sample of the next frame, in the take's sample timeline.
+    next_pts: i64,
+}
+
+impl AudioTrack {
+    /// Add the take's audio stream to the file that is being written.
+    fn new(
+        octx: &mut ffmpeg::format::context::Output,
+        reader: AudioReader,
+    ) -> anyhow::Result<Self> {
+        let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::AAC)
+            .ok_or_else(|| anyhow!("the AAC encoder was not found"))?;
+        let mut ost = octx
+            .add_stream(codec)
+            .map_err(|e| anyhow!("add audio stream: {e}"))?;
+        let stream_index = ost.index();
+
+        let context = ffmpeg::codec::context::Context::new_with_codec(codec);
+        let mut encoder = context
+            .encoder()
+            .audio()
+            .map_err(|e| anyhow!("encoder().audio(): {e}"))?;
+        encoder.set_rate(AUDIO_SAMPLE_RATE as i32);
+        encoder.set_format(Sample::F32(Type::Planar));
+        encoder.set_channel_layout(ChannelLayout::STEREO);
+        encoder.set_bit_rate(AUDIO_BIT_RATE);
+        let encoder = encoder
+            .open_as(codec)
+            .map_err(|e| anyhow!("open the AAC encoder: {e}"))?;
+
+        ost.set_parameters(&encoder);
+        ost.set_time_base(ffmpeg::Rational::new(1, AUDIO_SAMPLE_RATE as i32));
+        let stream_time_base = ost.time_base();
+
+        Ok(Self {
+            encoder,
+            stream_index,
+            stream_time_base,
+            reader,
+            pending: Vec::with_capacity(AUDIO_FRAME_SAMPLES * AUDIO_CHANNELS * 4),
+            scratch: vec![0.0; AUDIO_FRAME_SAMPLES * AUDIO_CHANNELS],
+            next_pts: 0,
+        })
+    }
+
+    /// When the next frame is due, in the take's own timeline.
+    fn due_at(&self) -> Duration {
+        Duration::from_secs_f64(self.next_pts as f64 / f64::from(AUDIO_SAMPLE_RATE))
+    }
+
+    /// Whether the next frame's moment has come.
+    fn is_due(&self, elapsed: Duration) -> bool {
+        self.due_at() <= elapsed
+    }
+
+    /// How long until the next frame is due.
+    fn time_until_due(&self, elapsed: Duration) -> Duration {
+        self.due_at().saturating_sub(elapsed)
+    }
+
+    /// Frame the next 1024 samples and hand them to the encoder.
+    ///
+    /// The sound comes from the bus's ring; a frame the ring cannot fill yet
+    /// is padded with silence, so the take's soundtrack stays on the wall
+    /// clock instead of waiting for a device that is not there.
+    fn encode(&mut self, octx: &mut ffmpeg::format::context::Output) -> anyhow::Result<()> {
+        loop {
+            let read = self.reader.read(&mut self.scratch);
+            if read > 0 {
+                self.pending.extend_from_slice(&self.scratch[..read]);
+            }
+            if read < self.scratch.len() {
+                break;
+            }
+        }
+
+        let mut frame = ffmpeg::frame::Audio::new(
+            Sample::F32(Type::Planar),
+            AUDIO_FRAME_SAMPLES,
+            ChannelLayout::STEREO,
+        );
+        frame.set_rate(AUDIO_SAMPLE_RATE);
+        frame.set_pts(Some(self.next_pts));
+        for channel in 0..AUDIO_CHANNELS {
+            let plane = frame.plane_mut::<f32>(channel);
+            for (sample, slot) in plane.iter_mut().enumerate() {
+                *slot = self
+                    .pending
+                    .get(sample * AUDIO_CHANNELS + channel)
+                    .copied()
+                    .unwrap_or(0.0);
+            }
+        }
+        let taken = (AUDIO_FRAME_SAMPLES * AUDIO_CHANNELS).min(self.pending.len());
+        self.pending.drain(..taken);
+        self.next_pts += AUDIO_FRAME_SAMPLES as i64;
+
+        self.encoder
+            .send_frame(&frame)
+            .map_err(|e| anyhow!("send an audio frame: {e}"))?;
+        self.write_packets(octx)
+    }
+
+    /// Finish the stream once the take has ended.
+    fn flush(&mut self, octx: &mut ffmpeg::format::context::Output) -> anyhow::Result<()> {
+        let lost = self.reader.lost_frames();
+        if lost > 0 {
+            log::warn!(
+                "[recording] the soundtrack lost {lost} frames of audio; the encoder fell behind"
+            );
+        }
+        self.encoder
+            .send_eof()
+            .map_err(|e| anyhow!("send audio eof: {e}"))?;
+        self.write_packets(octx)
+    }
+
+    /// Write every packet the audio encoder is ready to give.
+    fn write_packets(&mut self, octx: &mut ffmpeg::format::context::Output) -> anyhow::Result<()> {
+        let mut packet = ffmpeg::codec::packet::Packet::empty();
+        loop {
+            match self.encoder.receive_packet(&mut packet) {
+                Ok(()) => {
+                    packet.set_stream(self.stream_index);
+                    packet.rescale_ts(
+                        ffmpeg::Rational::new(1, AUDIO_SAMPLE_RATE as i32),
+                        self.stream_time_base,
+                    );
+                    packet
+                        .write_interleaved(octx)
+                        .map_err(|e| anyhow!("write an audio packet: {e}"))?;
+                }
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg_next::ffi::EAGAIN => {
+                    break;
+                }
+                Err(ffmpeg::Error::Eof) => break,
+                Err(e) => return Err(anyhow!("audio receive_packet: {e}")),
+            }
+        }
+        Ok(())
+    }
+}
+
 fn encoder_thread_body(
     output_path: PathBuf,
     width: u32,
     height: u32,
     fps: u32,
     codec: crate::config::CaptureCodec,
+    audio: Option<Arc<AudioBus>>,
     rx: mpsc::Receiver<EncoderMsg>,
 ) -> anyhow::Result<()> {
     if let Some(parent) = output_path.parent() {
@@ -278,6 +454,13 @@ fn encoder_thread_body(
     )
     .map_err(|e| anyhow!("scaling context: {e}"))?;
 
+    // The take's sound is the bus's mix: every source the app plays is a
+    // track on it, so the room and the recording hear the same thing.
+    let mut audio = match audio {
+        Some(bus) => Some(AudioTrack::new(&mut octx, bus.reader())?),
+        None => None,
+    };
+
     octx.write_header()
         .map_err(|e| anyhow!("write_header: {e}"))?;
 
@@ -286,11 +469,41 @@ fn encoder_thread_body(
         .map(|s| s.time_base())
         .unwrap_or(stream_time_base);
 
+    if let Some(track) = audio.as_mut() {
+        track.stream_time_base = octx
+            .stream(track.stream_index)
+            .map(|stream| stream.time_base())
+            .unwrap_or(track.stream_time_base);
+    }
+
     let mut last_pts: i64 = -1;
     let mut frames_encoded: u64 = 0;
     let started = Instant::now();
 
-    while let Ok(EncoderMsg::Frame(raw)) = rx.recv() {
+    loop {
+        // The soundtrack is written on the wall clock: a still slide sends
+        // no video frames, so the loop has to wake for the sound on its own.
+        if let Some(track) = audio.as_mut() {
+            let elapsed = started.elapsed();
+            while track.is_due(elapsed) {
+                track.encode(&mut octx)?;
+            }
+        }
+
+        let timeout = audio
+            .as_ref()
+            .map(|track| track.time_until_due(started.elapsed()))
+            .unwrap_or(Duration::from_secs(3600));
+        let message = match rx.recv_timeout(timeout) {
+            Ok(message) => message,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let raw = match message {
+            EncoderMsg::Frame(raw) => raw,
+            EncoderMsg::Finish => break,
+        };
+
         let mut bgra_frame = ffmpeg::frame::Video::new(Pixel::BGRA, width, height);
         {
             let stride = bgra_frame.stride(0);
@@ -329,6 +542,17 @@ fn encoder_thread_body(
         frames_encoded += 1;
     }
 
+    // The sound is flushed up to the moment the take stopped, then the
+    // audio encoder. The trailer closes both streams.
+    let has_audio = audio.is_some();
+    if let Some(mut track) = audio.take() {
+        let elapsed = started.elapsed();
+        while track.is_due(elapsed) {
+            track.encode(&mut octx)?;
+        }
+        track.flush(&mut octx)?;
+    }
+
     encoder.send_eof().map_err(|e| anyhow!("send_eof: {e}"))?;
     drain_encoder(
         &mut encoder,
@@ -342,7 +566,12 @@ fn encoder_thread_body(
         .map_err(|e| anyhow!("write_trailer: {e}"))?;
 
     log::info!(
-        "[recording] Done. {frames_encoded} frames → {}",
+        "[recording] Done. {frames_encoded} frames, {} → {}",
+        if has_audio {
+            "with sound"
+        } else {
+            "without sound"
+        },
         output_path.display()
     );
     Ok(())
@@ -437,6 +666,12 @@ pub struct RecordingManager {
     pub preset: Option<crate::config::CapturePreset>,
     /// The directory a generated recording is written to.
     video_dir: PathBuf,
+    /// The bus a take records its sound from.
+    ///
+    /// It is resolved when a take starts, so launching the app — or a test
+    /// — does not open an audio device. A null bus records silence, which is
+    /// what a headless run has.
+    pub(crate) bus: Option<Arc<AudioBus>>,
     /// The totals of the take that ended last, so they survive the stop.
     last_frames_captured: u64,
     last_frames_dropped: u64,
@@ -458,6 +693,7 @@ impl RecordingManager {
             used_paths: Vec::new(),
             preset: None,
             video_dir: dirs::video_dir().unwrap_or_else(|| PathBuf::from(".")),
+            bus: None,
             last_frames_captured: 0,
             last_frames_dropped: 0,
             last_elapsed: None,
@@ -487,12 +723,46 @@ impl RecordingManager {
             .as_ref()
             .map(|preset| preset.codec)
             .unwrap_or_default();
-        let session =
-            RecordingSession::start(&path, self.frame_width, self.frame_height, self.fps, codec)?;
+        let audio = self.audio_bus();
+        let session = RecordingSession::start(
+            &path,
+            self.frame_width,
+            self.frame_height,
+            self.fps,
+            codec,
+            audio,
+        )?;
         self.session_path = Some(path);
         self.session = Some(session);
         self.state = RecordingState::Recording;
         Ok(())
+    }
+
+    /// The bus a take records its sound from, when the preset asks for it.
+    ///
+    /// The bus is the process's own, opened on first use: a recording made
+    /// before anything was played still carries the room's silence on its
+    /// soundtrack, so the file's shape does not depend on the order of the
+    /// show.
+    fn audio_bus(&self) -> Option<Arc<AudioBus>> {
+        let wants_audio = self
+            .preset
+            .as_ref()
+            .map(|preset| preset.record_audio)
+            .unwrap_or(true);
+        if !wants_audio {
+            return None;
+        }
+        if let Some(bus) = self.bus.as_ref() {
+            return Some(Arc::clone(bus));
+        }
+        match AudioBus::global() {
+            Ok(bus) => Some(bus),
+            Err(e) => {
+                log::warn!("[recording] no audio bus; the take is silent: {e}");
+                None
+            }
+        }
     }
 
     /// The file the next session writes to.
@@ -841,5 +1111,139 @@ mod tests {
         assert_eq!(manager.frames_captured(), 120);
         assert_eq!(manager.frames_dropped(), 3);
         assert_eq!(manager.elapsed(), Some(Duration::from_secs(7)));
+    }
+
+    /// The preset decides whether the take has a soundtrack.
+    ///
+    /// A take with the sound off must not open the bus at all: a recording
+    /// that is meant to be the picture alone should not make a device play.
+    #[test]
+    fn a_preset_with_sound_off_records_no_audio() {
+        let mut manager = RecordingManager::new();
+        manager.bus = Some(Arc::new(AudioBus::null()));
+        manager.preset = Some(crate::config::CapturePreset {
+            record_audio: false,
+            ..crate::config::CapturePreset::default()
+        });
+        assert!(manager.audio_bus().is_none());
+
+        manager
+            .preset
+            .as_mut()
+            .expect("the preset is set")
+            .record_audio = true;
+        assert!(
+            manager.audio_bus().is_some(),
+            "the injected bus is the one the take reads"
+        );
+    }
+
+    /// Finish a session and wait for the file to be written.
+    fn finish(session: RecordingSession) {
+        let finalizer = session.finalize_in_background();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !finalizer.is_done() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        finalizer
+            .take_result()
+            .expect("the encoder finished")
+            .expect("the file was written");
+    }
+
+    fn stream_media_types(path: &Path) -> Vec<ffmpeg::media::Type> {
+        let input = ffmpeg::format::input(path).expect("the take opens");
+        input
+            .streams()
+            .map(|stream| stream.parameters().medium())
+            .collect()
+    }
+
+    /// A take of a show carries the sound of the show.
+    ///
+    /// The bus is the one the recorder reads, so the soundtrack of a take is
+    /// the mix the room heard — a recording that is silent is a recording
+    /// the venue cannot put on its website.
+    #[test]
+    fn a_take_carries_the_picture_and_the_sound() {
+        ffmpeg::init().ok();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.mp4");
+        let mut session = RecordingSession::start(
+            &path,
+            64,
+            36,
+            30,
+            crate::config::CaptureCodec::H264,
+            Some(Arc::new(AudioBus::null())),
+        )
+        .expect("a session starts");
+
+        for _ in 0..5 {
+            assert!(session.submit_frame(vec![0u8; 64 * 36 * 4], 64, 36));
+            thread::sleep(Duration::from_millis(20));
+        }
+        finish(session);
+
+        let media = stream_media_types(&path);
+        assert_eq!(
+            media
+                .iter()
+                .filter(|medium| **medium == ffmpeg::media::Type::Video)
+                .count(),
+            1,
+            "the take has one picture stream: {media:?}"
+        );
+        assert_eq!(
+            media
+                .iter()
+                .filter(|medium| **medium == ffmpeg::media::Type::Audio)
+                .count(),
+            1,
+            "the take has one sound stream: {media:?}"
+        );
+
+        // The sound is AAC at the bus's own rate and channel count, so the
+        // file plays in the room without a conversion that would shift it.
+        let input = ffmpeg::format::input(&path).expect("the take opens");
+        let stream = input
+            .streams()
+            .find(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+            .expect("the take has a sound stream");
+        assert_eq!(
+            stream.parameters().id(),
+            ffmpeg::codec::Id::AAC,
+            "the sound is AAC"
+        );
+        let decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .expect("the sound stream has parameters")
+            .decoder()
+            .audio()
+            .expect("the sound stream opens as audio");
+        assert_eq!(decoder.rate(), 48_000);
+        assert_eq!(decoder.channels(), 2);
+    }
+
+    /// A take with the sound turned off is the picture alone.
+    #[test]
+    fn a_take_without_sound_has_no_audio_stream() {
+        ffmpeg::init().ok();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("silent.mp4");
+        let mut session =
+            RecordingSession::start(&path, 64, 36, 30, crate::config::CaptureCodec::H264, None)
+                .expect("a session starts");
+
+        for _ in 0..5 {
+            assert!(session.submit_frame(vec![0u8; 64 * 36 * 4], 64, 36));
+            thread::sleep(Duration::from_millis(20));
+        }
+        finish(session);
+
+        let media = stream_media_types(&path);
+        assert!(
+            !media.contains(&ffmpeg::media::Type::Audio),
+            "the silent take holds no sound stream: {media:?}"
+        );
     }
 }

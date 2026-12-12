@@ -3611,6 +3611,49 @@ fn the_capture_settings_open(cx: &mut TestAppContext) {
     assert!(found, "the capture settings are on the screen");
 }
 
+/// A take records the sound of the show, and the operator can turn it off.
+///
+/// The switch has to reach the preset: a control that only changes its own
+/// label leaves the next take exactly as it was.
+#[gpui_kit::test]
+fn the_take_s_sound_can_be_turned_off(cx: &mut TestAppContext) {
+    prepare(cx);
+    let pres = presentation();
+
+    let mut config = scratch_config();
+    let mut preset = crate::config::CapturePreset {
+        name: "Sunday".to_string(),
+        ..crate::config::CapturePreset::default()
+    };
+    preset.id = "sunday".to_string();
+    config.capture.presets = vec![preset];
+    config.capture.active = Some("sunday".to_string());
+
+    let (window, entity, _db, _stored) = open_editor_with_config(cx, &pres, config);
+    with_editor(cx, window, &entity, |w, window, cx| {
+        w.handle_message(
+            crate::ui::messages::Message::CaptureSettings(
+                crate::ui::capture_settings::Message::Open,
+            ),
+            window,
+            cx,
+        );
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .expect("the window renders");
+    cx.update_window(window, |_, window, cx| window.click("capture-audio", cx))
+        .expect("the window renders");
+
+    let record_audio = cx.read_entity(&entity, |w, _| {
+        w.app_config
+            .capture
+            .active_preset()
+            .map(|preset| preset.record_audio)
+            .expect("the preset is still there")
+    });
+    assert!(!record_audio, "the take no longer carries the show's sound");
+}
+
 /// Right-clicking a slide in the show opens a menu, and the menu's "Edit
 /// Slide" opens that slide in the editor.
 ///

@@ -190,6 +190,13 @@ pub struct CapturePreset {
     /// Whether the operator is asked before the recording stops.
     #[serde(default)]
     pub confirm_before_stopping: bool,
+    /// Whether the take carries the sound of the show.
+    ///
+    /// Every source the app plays is mixed on one audio bus, so the room
+    /// and the recording hear the same thing. A take made with this off is
+    /// the picture alone.
+    #[serde(default = "default_record_audio")]
+    pub record_audio: bool,
     /// The codec the take is made in.
     #[serde(default)]
     pub codec: CaptureCodec,
@@ -223,6 +230,11 @@ fn default_capture_fps() -> u32 {
     30
 }
 
+/// A take carries the sound of the show unless the operator turned it off.
+fn default_record_audio() -> bool {
+    true
+}
+
 impl Default for CapturePreset {
     fn default() -> Self {
         Self {
@@ -232,6 +244,7 @@ impl Default for CapturePreset {
             file_name: String::from("{date}-{time}"),
             fps: default_capture_fps(),
             confirm_before_stopping: false,
+            record_audio: default_record_audio(),
             codec: CaptureCodec::default(),
         }
     }
@@ -708,6 +721,27 @@ mod tests {
         assert_eq!(CaptureCodec::H265.label(), "H.265");
         // H.264 is the default: it is what everything plays.
         assert_eq!(CaptureCodec::default(), CaptureCodec::H264);
+    }
+
+    /// A preset written before takes had sound records the sound.
+    ///
+    /// The setting is on by default, so an operator who never chose one way
+    /// or the other gets the room's mix rather than a silent take.
+    #[test]
+    fn an_old_preset_records_the_sound() {
+        let old = CapturePreset {
+            record_audio: false,
+            ..CapturePreset::default()
+        };
+        let mut table = toml::Value::try_from(&old).expect("a preset serialises");
+        table
+            .as_table_mut()
+            .expect("a preset is a table")
+            .remove("record_audio");
+
+        let restored: CapturePreset =
+            toml::Value::try_into(table).expect("an old preset is completed");
+        assert!(restored.record_audio);
     }
 
     /// Every setting has to survive the round trip to the file.

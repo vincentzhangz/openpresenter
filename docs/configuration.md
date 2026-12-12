@@ -17,6 +17,7 @@ The Preferences window is organized into 13 tabs:
 
 ### Devices
 - The audio output device the app plays through.
+- All playback shares one bus: a clip's soundtrack, the audio dock and a media cue are mixed together, and the recorder and the NDI broadcast carry that same mix.
 
 ### Groups & Labels
 - **Groups**: The group chips the show uses (Verse, Chorus, Bridge, …) and the operator's own custom groups.
@@ -33,6 +34,7 @@ The Preferences window is organized into 13 tabs:
   - Global NDI source name broadcast on the local network (e.g. `OpenPresenter`).
   - Frame rate: **60 FPS** for smooth motion or **30 FPS** for lower bandwidth.
   - Whether the broadcast is allowed to run at all.
+  - A broadcast carries the show's sound as well as its picture: every source is mixed on one audio bus, and the sender sends the mix with the video.
 - **Remote Triggers & Automation**:
   - **HTTP REST API Port**: Default `9090`.
   - **OSC UDP Port**: Default `9000`.
@@ -150,6 +152,21 @@ default_label = ""
 # [[groups.custom]]
 # name = "Verse"
 # color = 16757575 # 0xRRGGBB
+
+# The capture presets the operator built, and the one recordings are made
+# with. A take records the show's sound unless the preset turns it off; the
+# soundtrack is the same mix the room hears.
+# [capture]
+# active = "sunday"
+# [[capture.presets]]
+# id = "sunday"
+# name = "Sunday Service"
+# destination = ""
+# file_name = "{date} {name}"
+# fps = 30
+# record_audio = true
+# confirm_before_stopping = false
+# codec = "H264"
 
 # The outputs the operator set up: their destinations, routes, resolutions
 # and placements. An empty list means the built-in set.

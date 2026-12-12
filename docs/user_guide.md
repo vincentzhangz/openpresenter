@@ -169,7 +169,8 @@ The slide's own **label** is set from the Groups panel, and a slide's **cues** a
 ## 8. Capture & NDI
 
 - **Capture** starts and stops an H.264 recording of the audience screen. The button reads **Stop** while recording and **Finishing…** while the file is finalised.
-- **NDI** starts and stops the broadcast. The button turns green (**NDI LIVE**) while a sender is running.
+- A take carries **the sound of the show**. Every source the app plays — a clip's soundtrack, the audio dock, a media cue — is mixed on one audio bus, and the take's AAC track is that mix. **Capture Settings…** turns it off per preset with **Record Sound**, for a picture-only take.
+- **NDI** starts and stops the broadcast. The button turns green (**NDI LIVE**) while a sender is running. The broadcast carries the same sound as the take, so a receiver hears the room.
 - **Preferences → Network** sets the NDI source name and frame rate (30 or 60 fps, 60 by default).
 
 ---
@@ -208,7 +209,6 @@ Preferences is a window of its own with these pages:
 
 ## 11. Known Limitations
 
-- Recordings are **video only** in this build; the audio bus is the next parity phase.
 - The web object, timecode, countdown timer, stage message, playback marker, screen preview and chord chart insert **text stand-ins**: the object is real and editable, but it does not run live yet.
 - One presentation is open in the editor at a time.
 

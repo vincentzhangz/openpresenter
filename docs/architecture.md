@@ -25,7 +25,7 @@ src/
 │                 # Coordinates repositories and domain logic; pure (no GPUI).
 ├── render/       # Software BGRA rasteriser and GPU glyphon / wgpu text renderer.
 ├── ndi/          # FFI bindings to NDI SDK v6 with asynchronous sender loop.
-├── media/        # Video decoding via FFmpeg 9 and audio playback via rodio.
+├── media/        # Video decoding via FFmpeg 9, and the process audio bus (rodio).
 ├── recording/    # H.264 video recording pipeline with bounded backpressure.
 ├── triggers/     # HTTP (axum), OSC (rosc), and automated macro execution.
 ├── output/       # Multi-screen output state, Look routing matrix, and screen destinations.
@@ -77,15 +77,15 @@ The root `MainWindow::update` function routes each variant cleanly to `feature::
        ┌────────────────────────┼────────────────────────┐
        ▼                        ▼                        ▼
 ┌──────────────┐        ┌──────────────┐        ┌────────────────┐
-│  NDI Sender  │        │ H.264 Encoder│        │ Trigger Engine │
+│  NDI Sender  │        │Video + Audio │        │ Trigger Engine │
 │ 60 FPS async │        │ Bounded mpsc │        │ Axum & OSC     │
 │ FFI buffer   │        │ FFmpeg pipe  │        │ Tokio tasks    │
 └──────────────┘        └──────────────┘        └────────────────┘
 ```
 
 1. **Main UI Thread**: Runs the GPUI event loop, processes user interactions, updates authoritative presentation state, and handles window rendering.
-2. **NDI Sender Thread**: Emits high-quality video frames asynchronously at the output frame rate (60 fps by default) without blocking the UI thread.
-3. **Recording Pipeline**: Receives BGRA framebuffers through a bounded mpsc queue to prevent memory blow-up under heavy GPU/disk load, encoding to H.264 via FFmpeg.
+2. **NDI Sender Thread**: Emits high-quality video frames asynchronously at the output frame rate (60 fps by default) without blocking the UI thread, together with the show's sound.
+3. **Recording Pipeline**: Receives BGRA framebuffers through a bounded mpsc queue to prevent memory blow-up under heavy GPU/disk load, encoding to H.264/H.265 via FFmpeg; the soundtrack is the same audio bus mix, encoded as AAC.
 4. **Triggers Subsystem**: Axum HTTP server and OSC UDP listener run on Tokio worker threads, sending triggering actions into the UI's subscription channel.
 
 ---

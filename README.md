@@ -51,12 +51,12 @@ OpenPresenter is a live presentation tool built entirely in Rust. It targets liv
 | **Package Import / Export**  | OpenPresenter Package (`.opp` zip bundle) import/export directly in presentation list       |
 | **Transitions**              | Cut, Fade, and Slide (horizontal wipe) with per-slide duration                              |
 | **Props & Overlays**         | Lower-thirds, logo bugs, alerts, and saved visibility Looks                                 |
-| **NDI Output**               | Real-time NDI stream via NDI SDK v6 FFI bindings, 60 fps by default, with toggleable live navbar badge |
+| **NDI Output**               | Real-time NDI stream via NDI SDK v6 FFI bindings (picture and sound), 60 fps by default, with toggleable live navbar badge |
 | **GPU Text Rendering**       | Hardware-accelerated text via [glyphon](https://github.com/grovesNL/glyphon) + wgpu          |
 | **Software Renderer**        | CPU BGRA rasteriser with shadow, outline, shape rasterisation, and alpha blending fallback |
 | **Video Decoding**           | Modern FFmpeg 9-backed frame decoder with hardware acceleration paths where available       |
-| **Audio Playback**           | rodio-based audio player with load/play/pause/stop/volume, loop, an auto-advancing playback queue, and elapsed/total time readout                                   |
-| **Recording**                | H.264 video recording pipeline via FFmpeg encoder with bounded backpressure                 |
+| **Audio Playback**           | One process audio bus: every clip, song and cue is mixed together, with master volume      |
+| **Recording**                | H.264/H.265 video and AAC sound via FFmpeg, with bounded backpressure                      |
 | **HTTP Triggers**            | axum 0.8 REST API for remote slide control (`/api/slides/next`, etc.)                       |
 | **OSC Triggers**             | rosc-powered Open Sound Control listener (`/slide/next`, `/black`, etc.)                    |
 | **Macros & Automation**      | Scheduled trigger sequences with optional looping                                           |
