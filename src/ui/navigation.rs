@@ -394,7 +394,6 @@ pub(crate) fn open_presentation(
 ) {
     w.shell.rail_context_target = None;
     w.presenting.slide_context_index = None;
-    w.presenting.group_submenu = false;
     // The rail leaves the search: the operator asked for a presentation, and
     // the results list is in the way of the one they opened.
     w.shell.search_query.clear();
@@ -792,9 +791,6 @@ pub(crate) fn jump_to_group(w: &mut MainWindow, group_prefix: &str, cx: &mut Con
 
 fn reset_slide_context(w: &mut MainWindow) {
     w.presenting.slide_context_index = None;
-    w.presenting.group_submenu = false;
-    w.presenting.cue_submenu = false;
-    w.presenting.transition_submenu = false;
 }
 
 /// Core slide activation: clamp the index, begin the target transition, push
@@ -850,8 +846,6 @@ fn begin_slide_change(
     }
 
     w.presenting.slide_context_index = None;
-    w.presenting.group_submenu = false;
-    w.presenting.cue_submenu = false;
     w.presenting.slide_index = to_idx;
     w.presenting.slide_layer_active = true;
     w.presenting.media_layer_active = true;
@@ -935,8 +929,6 @@ fn queue_slide_cues(w: &mut MainWindow, cues: Vec<Cue>) {
 /// Open a slide of the live presentation in the editor.
 pub(crate) fn edit_slide(w: &mut MainWindow, idx: usize, cx: &mut Context<MainWindow>) {
     w.presenting.slide_context_index = None;
-    w.presenting.group_submenu = false;
-    w.presenting.cue_submenu = false;
     if let Some(ref pres) = w.presenting.presentation {
         set_editing(w, Some(pres.clone()));
         w.editor.selected_slide_index = Some(idx);

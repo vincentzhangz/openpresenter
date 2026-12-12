@@ -2,8 +2,35 @@ use super::Action;
 use rosc::{OscPacket, OscType};
 use tokio::net::UdpSocket;
 
-pub async fn run_listener(port: u16, tx: tokio::sync::mpsc::Sender<Action>) -> anyhow::Result<()> {
-    let socket = UdpSocket::bind(format!("0.0.0.0:{port}")).await?;
+/// The OSC addresses the listener serves.
+///
+/// The panel prints these and the configuration guide repeats them, so a test
+/// drives every one of them: an address that is listed but not handled cannot
+/// pass unnoticed.
+pub const ADDRESSES: &[&str] = &[
+    "/slide/next",
+    "/slide/prev",
+    "/slide/goto",
+    "/black",
+    "/clear",
+    "/timer/start",
+    "/timer/stop",
+    "/timer/reset",
+];
+
+/// Bind the listener before the task is spawned, so a port that is taken is
+/// reported to the operator while the panel can still be told.
+pub fn bind(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    let socket = std::net::UdpSocket::bind(("0.0.0.0", port))?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+pub async fn run_listener(
+    socket: std::net::UdpSocket,
+    tx: tokio::sync::mpsc::Sender<Action>,
+) -> anyhow::Result<()> {
+    let socket = UdpSocket::from_std(socket)?;
     let mut buf = [0u8; 65536];
     loop {
         let (n, _) = socket.recv_from(&mut buf).await?;
@@ -72,6 +99,27 @@ mod tests {
         OscMessage {
             addr: addr.to_string(),
             args,
+        }
+    }
+
+    /// The message a controller sends to an address: the addresses that carry
+    /// an argument get one, the rest take none.
+    fn sample(addr: &str) -> OscMessage {
+        let args = match addr {
+            "/slide/goto" => vec![OscType::Int(1)],
+            "/black" => vec![OscType::Int(1)],
+            _ => Vec::new(),
+        };
+        msg(addr, args)
+    }
+
+    #[test]
+    fn every_listed_address_is_served() {
+        for addr in ADDRESSES {
+            assert!(
+                dispatch_osc(&sample(addr)).is_some(),
+                "{addr} is listed but not served"
+            );
         }
     }
 

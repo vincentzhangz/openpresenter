@@ -180,6 +180,12 @@ pub struct Slide {
     pub transition: Transition,
     #[serde(default)]
     pub group: Option<String>,
+    /// What the slide is for — a repeat, an instrumental, spoken word.
+    ///
+    /// The label is a field of its own: it is shown beside the slide, so it
+    /// must not be lost in the operator's notes.
+    #[serde(default)]
+    pub label: Option<String>,
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]
@@ -1203,6 +1209,7 @@ impl Slide {
             background: Background::default(),
             transition: Transition::default(),
             group: None,
+            label: None,
             notes: None,
             layers: Vec::new(),
             cues: Vec::new(),
@@ -1273,6 +1280,37 @@ impl Slide {
             return false;
         }
         self.layers = self.effective_layers().into_owned();
+        true
+    }
+
+    /// Move a label that older builds wrote into the notes onto its field.
+    ///
+    /// The label used to be the first line of the notes, marked with a
+    /// prefix. It is a field now, so the line is taken out of the notes:
+    /// left there, it would be shown as something the speaker says and
+    /// exported with the text.
+    pub fn migrate_label(&mut self) -> bool {
+        const PREFIX: &str = "Label: ";
+        let Some(notes) = self.notes.clone() else {
+            return false;
+        };
+        let Some(label) = notes
+            .lines()
+            .find_map(|line| line.strip_prefix(PREFIX))
+            .map(|label| label.trim().to_string())
+        else {
+            return false;
+        };
+        if self.label.is_none() {
+            self.label = Some(label);
+        }
+        let rest = notes
+            .lines()
+            .filter(|line| !line.starts_with(PREFIX))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rest = rest.trim().to_string();
+        self.notes = if rest.is_empty() { None } else { Some(rest) };
         true
     }
 
@@ -2210,6 +2248,27 @@ mod tests {
         assert!(slide.cues.is_empty());
     }
 
+    /// A label an older build wrote into the notes becomes the slide's own
+    /// label, and the notes keep only what the speaker says.
+    #[test]
+    fn a_label_in_the_notes_moves_to_the_field() {
+        let mut slide = Slide::new_text("Hello".to_string());
+        slide.notes = Some("Label: Repeat\nSay this twice".to_string());
+        assert!(slide.migrate_label());
+        assert_eq!(slide.label.as_deref(), Some("Repeat"));
+        assert_eq!(slide.notes.as_deref(), Some("Say this twice"));
+    }
+
+    /// A slide with no label in its notes is left alone.
+    #[test]
+    fn notes_without_a_label_are_left_alone() {
+        let mut slide = Slide::new_text("Hello".to_string());
+        slide.notes = Some("Say this twice".to_string());
+        assert!(!slide.migrate_label());
+        assert_eq!(slide.label, None);
+        assert_eq!(slide.notes.as_deref(), Some("Say this twice"));
+    }
+
     #[test]
     fn slide_cue_new_defaults_enabled_without_delay() {
         let cue = Cue::new("Black", Action::BlackScreen(true));
@@ -2228,6 +2287,7 @@ mod tests {
             background: Background::Solid(Color::black()),
             transition: Transition::Cut,
             group: None,
+            label: None,
             notes: None,
             layers: Vec::new(),
             cues: Vec::new(),

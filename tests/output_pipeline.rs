@@ -40,6 +40,7 @@ fn slide_with_rectangle() -> Slide {
         }),
         transition: Default::default(),
         group: None,
+        label: None,
         notes: None,
         layers: vec![shape],
         cues: Vec::new(),

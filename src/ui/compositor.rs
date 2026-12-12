@@ -71,7 +71,6 @@ pub(crate) struct CompositorRequest {
 impl CompositorRequest {
     /// Build a request; the generation is assigned when it is sent.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         screen_id: String,
         slide: Slide,
@@ -511,19 +510,55 @@ pub(crate) fn request_if_changed(w: &mut MainWindow, cx: &mut Context<MainWindow
     }
 
     // A black screen hides the slide entirely, so there is nothing to
-    // compose; the surfaces paint their own black panel.
+    // compose. The screen still shows a picture — black — because an output
+    // window with no frame says "No signal", which is what a dead input
+    // looks like, not what the operator asked for.
     if w.output.black_screen {
         // Remember that the screens are blacked out, so un-blacking replaces
         // the frame instead of leaving the output black.
         for state in w.compositor.screens.values_mut() {
             state.dirty = true;
         }
-        if !w.compositor.slot.is_empty() {
-            w.compositor.slot.clear_all();
-            cx.notify();
+        if !w.compositor.black_published {
+            w.compositor.black_generation = w.compositor.black_generation.wrapping_add(1);
+            w.compositor.black_published = true;
         }
+        let generation = w.compositor.black_generation;
+        let mut screens: Vec<(String, (u32, u32))> = w
+            .compositor
+            .screens
+            .keys()
+            .cloned()
+            .map(|id| {
+                let size = screen_resolution(w, &id);
+                (id, size)
+            })
+            .collect();
+        if screens.is_empty() {
+            screens.push((
+                AUDIENCE_SCREEN_ID.to_string(),
+                screen_resolution(w, AUDIENCE_SCREEN_ID),
+            ));
+        }
+        for (id, (width, height)) in screens {
+            if w.compositor
+                .slot
+                .latest(&id)
+                .map(|(generation, _)| generation)
+                == Some(generation)
+            {
+                continue;
+            }
+            let mut frame = crate::render::Frame::new(width.max(1), height.max(1));
+            frame.clear(0, 0, 0, 255);
+            if let Some(image) = crate::render::frame_to_image(&frame) {
+                w.compositor.slot.publish(&id, generation, image);
+            }
+        }
+        cx.notify();
         return;
     }
+    w.compositor.black_published = false;
 
     let Some(slide) = current_slide(w) else {
         return;
@@ -950,6 +985,7 @@ mod tests {
                 }),
                 transition: Default::default(),
                 group: None,
+                label: None,
                 notes: None,
                 layers: vec![shape],
                 cues: Vec::new(),
@@ -1128,6 +1164,7 @@ mod tests {
             }),
             transition,
             group: None,
+            label: None,
             notes: None,
             layers: vec![shape],
             cues: Vec::new(),
@@ -1325,6 +1362,7 @@ mod tests {
             }),
             transition: Default::default(),
             group: None,
+            label: None,
             notes: None,
             layers: vec![shape],
             cues: Vec::new(),

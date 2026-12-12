@@ -238,6 +238,7 @@ mod tests {
             }),
             transition,
             group: None,
+            label: None,
             notes: None,
             layers: vec![shape],
             cues: Vec::new(),

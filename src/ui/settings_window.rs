@@ -51,10 +51,13 @@ impl gpui_kit::Render for SettingsWindow {
 }
 
 /// Open the Preferences window.
+///
+/// The open is asynchronous — the platform opens the window on its own
+/// schedule — so the caller gets the window's handle when it is there.
 pub(crate) fn open(
     main: Entity<MainWindow>,
     cx: &mut gpui_kit::App,
-) -> anyhow::Result<AnyWindowHandle> {
+) -> gpui_kit::Task<anyhow::Result<(AnyWindowHandle, Entity<SettingsWindow>)>> {
     let options = gpui_kit::WindowOptions {
         window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
             origin: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -71,10 +74,9 @@ pub(crate) fn open(
         ..Default::default()
     };
 
-    let (handle, _entity) = gpui_kit::open_window(options, cx, move |_window, cx| {
+    gpui_kit::open_window(options, cx, move |_window, cx| {
         cx.new(|_cx| SettingsWindow::new(main.clone()))
-    })?;
-    Ok(handle)
+    })
 }
 
 /// Focus the settings window, if it is still open.

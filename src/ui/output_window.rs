@@ -101,6 +101,9 @@ impl Render for OutputWindow {
 }
 
 /// Open an output window.
+///
+/// The open is asynchronous — the platform opens the window on its own
+/// schedule — so the caller gets the window's handle when it is there.
 pub(crate) fn open(
     slot: Arc<crate::render::frame_slot::FrameSlot>,
     route_slot: Arc<RouteSlot>,
@@ -109,7 +112,7 @@ pub(crate) fn open(
     bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
     _fullscreen: bool,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<OutputWindow>)> {
+) -> gpui_kit::Task<anyhow::Result<(AnyWindowHandle, Entity<OutputWindow>)>> {
     let options = gpui_kit::WindowOptions {
         window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui_kit::TitlebarOptions {
@@ -122,7 +125,7 @@ pub(crate) fn open(
         window_background: gpui_kit::WindowBackgroundAppearance::Opaque,
         ..Default::default()
     };
-    let (handle, entity) = gpui_kit::open_window(options, cx, move |_window, cx| {
+    gpui_kit::open_window(options, cx, move |_window, cx| {
         cx.new(|cx| {
             OutputWindow::new(
                 Arc::clone(&slot),
@@ -132,8 +135,7 @@ pub(crate) fn open(
                 cx,
             )
         })
-    })?;
-    Ok((handle, entity))
+    })
 }
 
 /// Send a message to the main window; used by the window's controls.

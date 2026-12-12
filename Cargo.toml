@@ -6,7 +6,6 @@ rust-version = "1.99"
 authors = ["Vincent <vincentzhangz@outlook.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/vincentzhangz/openpresenter"
-homepage = "https://github.com/vincentzhangz/openpresenter"
 description = "Modern open-source live presentation software built in Rust"
 
 [features]
@@ -15,15 +14,16 @@ ndi-sdk = []
 
 [dependencies]
 anyhow = "1"
-async-trait = "0.1"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde", "clock"] }
 dirs = "7"
 env_logger = "0.11"
-ffmpeg-next = "9"
+ffmpeg-next = "9.1"
 futures = "0.3"
 glyphon = "0.12"
-gpui-kit = "0.9"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "87be3e5d4378743fe1880587c22800a93be1d9f6" }
 image = "0.25"
 log = "0.4"
 lru = "0.19"
@@ -40,7 +40,7 @@ rodio = { version = "0.23", default-features = false, features = [
     "mp4",
 ] }
 rosc = "0.11"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -51,11 +51,10 @@ uuid = { version = "1.29", features = ["v4", "serde"] }
 wgpu = "30"
 zip = { version = "9", features = ["deflate"] }
 
-[build-dependencies]
-bindgen = "0.73"
-
 [dev-dependencies]
-gpui-kit = { version = "0.9", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["test-support"] }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "87be3e5d4378743fe1880587c22800a93be1d9f6", features = ["test-support"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 

@@ -30,13 +30,11 @@ pub(crate) fn sync_inputs(
 #[derive(Debug, Clone)]
 pub enum Message {
     AddSlide,
-    AddSlideAfter(usize),
     DuplicateSlide(usize),
     SelectSlide(usize),
     DeleteSlide(String),
     MoveSlideUp(usize),
     MoveSlideDown(usize),
-    SetSlideGroupLabel(usize, String),
     GroupLabelChanged(String),
     SlideTextChanged(String),
     SlideFontSizeChanged(String),
@@ -73,13 +71,11 @@ pub enum Message {
 pub(crate) fn update(w: &mut MainWindow, msg: Message, cx: &mut Context<MainWindow>) {
     match msg {
         Message::AddSlide => add_slide(w, cx),
-        Message::AddSlideAfter(i) => add_slide_after(w, i, cx),
         Message::DuplicateSlide(i) => duplicate_slide(w, i, cx),
         Message::SelectSlide(i) => select_slide(w, i, cx),
         Message::DeleteSlide(id) => delete_slide(w, id, cx),
         Message::MoveSlideUp(i) => move_slide_up(w, i, cx),
         Message::MoveSlideDown(i) => move_slide_down(w, i, cx),
-        Message::SetSlideGroupLabel(i, label) => set_slide_group_label(w, i, label, cx),
         Message::GroupLabelChanged(label) => group_label_changed(w, label, cx),
         Message::SlideTextChanged(t) => slide_text_changed(w, t, cx),
         Message::SlideFontSizeChanged(s) => slide_font_size_changed(w, s, cx),
@@ -338,9 +334,6 @@ pub(crate) fn slide_glow_toggled(w: &mut MainWindow, enabled: bool, cx: &mut Con
 /// Close the slide context menu (used after an action triggered from it).
 fn close_context_menu(w: &mut MainWindow) {
     w.presenting.slide_context_index = None;
-    w.presenting.group_submenu = false;
-    w.presenting.cue_submenu = false;
-    w.presenting.transition_submenu = false;
 }
 
 /// The id of the presentation the editor is working on: the editing copy if
@@ -387,28 +380,6 @@ pub(crate) fn add_slide(w: &mut MainWindow, cx: &mut Context<MainWindow>) {
             Err(e) => w.set_error(format!("Failed to add slide: {e}")),
         }
     }
-    cx.notify();
-}
-
-pub(crate) fn add_slide_after(
-    w: &mut MainWindow,
-    after_index: usize,
-    cx: &mut Context<MainWindow>,
-) {
-    w.push_undo();
-    if let Some(pres_id) = editing_pres_id(w) {
-        match w
-            .services
-            .presentations
-            .add_slide_after(&pres_id, after_index)
-        {
-            Ok((updated, new_index)) => {
-                apply_presentation_update(w, updated, &pres_id, Some(new_index));
-            }
-            Err(e) => w.set_error(format!("Failed to add slide after: {e}")),
-        }
-    }
-    close_context_menu(w);
     cx.notify();
 }
 
@@ -595,17 +566,6 @@ fn apply_group_label(
     cx.notify();
 }
 
-pub(crate) fn set_slide_group_label(
-    w: &mut MainWindow,
-    index: usize,
-    label: String,
-    cx: &mut Context<MainWindow>,
-) {
-    apply_group_label(w, index, label, cx);
-    close_context_menu(w);
-    cx.notify();
-}
-
 pub(crate) fn slide_text_changed(w: &mut MainWindow, t: String, cx: &mut Context<MainWindow>) {
     w.push_undo_coalesced();
     w.editor.editing_slide_text = t.clone();
@@ -776,6 +736,40 @@ pub(crate) fn slide_background_changed(
     // The background is part of the slide, so it is saved with it: leaving it
     // in memory would lose it on the next launch.
     save_current_slide(w, cx);
+    cx.notify();
+}
+
+/// Put a transition on a slide of the live presentation.
+///
+/// The slide context menu is the show's own menu, so the change is made to
+/// the live copy as well as the edited one: the operator picked the motion
+/// for the slide that is on the screen, and the next slide change shows it.
+pub(crate) fn set_live_transition(
+    w: &mut MainWindow,
+    index: usize,
+    transition: Transition,
+    cx: &mut Context<MainWindow>,
+) {
+    w.push_undo();
+    let mut updated = None;
+    if let Some(pres) = w.editor.editing.as_mut()
+        && let Some(slide) = pres.slides.get_mut(index)
+    {
+        slide.transition = transition;
+        updated = Some(slide.clone());
+    }
+    if let Some(pres) = w.presenting.presentation.as_mut()
+        && let Some(slide) = pres.slides.get_mut(index)
+    {
+        slide.transition = transition;
+        updated = Some(slide.clone());
+    }
+    if let Some(pres_id) = editing_pres_id(w)
+        && let Some(slide) = updated
+        && let Err(e) = w.services.presentations.update_slide(&pres_id, &slide)
+    {
+        w.set_error(format!("Failed to save the transition: {e}"));
+    }
     cx.notify();
 }
 

@@ -389,10 +389,20 @@ pub(crate) struct OutputState {
     pub(crate) manager: OutputManager,
     pub(crate) settings_open: bool,
     pub(crate) settings_window: Option<AnyWindowHandle>,
+    /// Whether the preferences window is being opened.
+    ///
+    /// The open is asynchronous, so a second request before the window is
+    /// there would open a second one.
+    pub(crate) settings_opening: bool,
     pub(crate) new_label: String,
     pub(crate) new_ndi_name: String,
     pub(crate) window_id: Option<gpui_kit::WindowId>,
     pub(crate) windows: HashMap<String, AnyWindowHandle>,
+    /// Output windows whose open is still in flight.
+    ///
+    /// The open is asynchronous, so the handle is not there yet; without
+    /// this a second sync would ask for the same window again.
+    pub(crate) opening_windows: HashSet<String>,
     pub(crate) route_slot: Arc<RouteSlot>,
     pub(crate) screen_x: String,
     pub(crate) screen_y: String,
@@ -416,10 +426,12 @@ impl OutputState {
             manager: OutputManager::with_defaults(),
             settings_open: false,
             settings_window: None,
+            settings_opening: false,
             new_label: String::new(),
             new_ndi_name: String::new(),
             window_id: None,
             windows: HashMap::new(),
+            opening_windows: HashSet::new(),
             route_slot: Arc::new(RouteSlot::default()),
             screen_x: app_config.output.screen_x.to_string(),
             screen_y: app_config.output.screen_y.to_string(),
@@ -493,8 +505,7 @@ pub(crate) struct PresentingState {
     pub(crate) stage_display_active: bool,
     pub(crate) slide_context_index: Option<usize>,
     pub(crate) slide_context_pos: Option<Point<f32>>,
-    pub(crate) group_submenu: bool,
-    pub(crate) cue_submenu: bool,
+    /// Whether the slide context menu's transition list is open.
     pub(crate) transition_submenu: bool,
     pub(crate) slide_grid_cols: usize,
     pub(crate) slide_view_mode: crate::ui::messages::SlideViewMode,
@@ -526,8 +537,6 @@ impl Default for PresentingState {
             stage_display_active: false,
             slide_context_index: None,
             slide_context_pos: None,
-            group_submenu: false,
-            cue_submenu: false,
             transition_submenu: false,
             slide_grid_cols: 4,
             slide_view_mode: crate::ui::messages::SlideViewMode::default(),
@@ -723,6 +732,11 @@ pub(crate) struct CompositorState {
     pub(crate) slot: Arc<crate::render::frame_slot::FrameSlot>,
     pub(crate) screens: HashMap<String, ScreenState>,
     pub(crate) broadcast_generation: u64,
+    /// The generation of the black frame published while the screens are
+    /// blacked out. A black screen is a picture, not the absence of one.
+    pub(crate) black_generation: u64,
+    /// Whether the black frame has been published for the current blackout.
+    pub(crate) black_published: bool,
 }
 
 impl CompositorState {
@@ -736,6 +750,8 @@ impl CompositorState {
             slot,
             screens: HashMap::new(),
             broadcast_generation: 0,
+            black_generation: 0,
+            black_published: false,
         }
     }
 }

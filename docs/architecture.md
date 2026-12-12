@@ -16,13 +16,13 @@ ui → render / media / ndi / recording / output
 
 ```
 src/
-├── domain/       # Pure data models. No I/O, no iced dependencies.
+├── domain/       # Pure data models. No I/O, no GPUI dependencies.
 │                 # Includes Presentation, Slide, Object, Cue, Action, Playlist,
 │                 # Prop, Look, Mask, SlideTheme, Song, Bible.
 ├── db/           # SQLite persistence layer using rusqlite.
 │                 # Handles aggregate repositories and versioned schema migrations.
 ├── services/     # Authoritative business logic and use cases.
-│                 # Coordinates repositories and domain logic; pure (no iced).
+│                 # Coordinates repositories and domain logic; pure (no GPUI).
 ├── render/       # Software BGRA rasteriser and GPU glyphon / wgpu text renderer.
 ├── ndi/          # FFI bindings to NDI SDK v6 with asynchronous sender loop.
 ├── media/        # Video decoding via FFmpeg 9 and audio playback via rodio.
@@ -30,7 +30,7 @@ src/
 ├── triggers/     # HTTP (axum), OSC (rosc), and automated macro execution.
 ├── output/       # Multi-screen output state, Look routing matrix, and screen destinations.
 ├── import/       # OpenLyrics XML and OpenPresenter Package (.opp zip) format engines.
-└── ui/           # iced 0.14 GUI shell and feature modules.
+└── ui/           # GPUI 0.3 GUI shell and feature modules (via the `gpui-kit` component layer).
 ```
 
 ---
@@ -41,16 +41,24 @@ OpenPresenter decomposes application state across cohesive feature states held o
 
 | State Struct | Owned Concerns |
 | :--- | :--- |
-| `ShellState` | Active mode (`Live` / `Edit`), active sidebar tab, active inspector tab, dock visibility |
+| `ShellState` | Active mode (`Show` / `Edit`), active sidebar tab, inspector tab, dock visibility, pane widths |
 | `EditorState` | Presentation documents, slide index, undo/redo stacks, style clipboard (`copied_style`) |
-| `LayerState` | Active layer index, text content, font sizes, geometries, opacity |
-| `PresentingState` | Live slide, NDI stream handle, stage display status, timer timestamps |
-| `OutputState` | Output destinations manager, Looks Matrix open state, resolution settings |
-| `PropsState` | Active props overlays, masks, active look ID |
-| `RecordingFeatureState`| Recording manager, target paths, capture state |
+| `CanvasState` | Canvas zoom, pan and drag state |
+| `LayerState` | Selected object index, text content, font sizes, geometry, opacity |
+| `PresentingState` | Live slide, NDI senders, stage display status, timers, timeline playback |
+| `OutputState` | Output manager, screen windows, route slot, Looks matrix open state, resolution settings |
+| `PropsState` | Active props overlays, masks, active look id |
+| `RecordingFeatureState` | Recording manager, target paths, capture presets |
 | `TriggersState` | Remote HTTP/OSC listener handles, macro executor tasks |
 | `SongState` | Song library cache, active editing song, verse editor |
 | `BibleState` | Bible translation selections, search queries, book/chapter index |
+| `AudioState` | Playback queue, player handle, master volume |
+| `ServiceState` | Playlist list and ordering |
+| `LibraryState` | Standalone media assets and search |
+| `VideoState` | Current video frame, transport, decode thread |
+| `ThemesState` | Saved themes and the theme editor |
+| `GroupsState` | Saved jump groups |
+| `CompositorState` | Per-screen players, published frames, blackout generation |
 
 ### Feature Messages & Dispatching
 Feature modules (e.g. `slides`, `layers`, `output`, `songs`, `playlist`) own their child `Message` enums.
@@ -63,20 +71,20 @@ The root `MainWindow::update` function routes each variant cleanly to `feature::
 
 ```
                     ┌─────────────────────────┐
-                    │      iced Main Loop     │ (60 FPS UI Thread)
+                    │      GPUI Event Loop     │ (60 FPS UI Thread)
                     └───────────┬─────────────┘
                                 │
        ┌────────────────────────┼────────────────────────┐
        ▼                        ▼                        ▼
 ┌──────────────┐        ┌──────────────┐        ┌────────────────┐
 │  NDI Sender  │        │ H.264 Encoder│        │ Trigger Engine │
-│ 30 FPS async │        │ Bounded mpsc │        │ Axum & OSC     │
+│ 60 FPS async │        │ Bounded mpsc │        │ Axum & OSC     │
 │ FFI buffer   │        │ FFmpeg pipe  │        │ Tokio tasks    │
 └──────────────┘        └──────────────┘        └────────────────┘
 ```
 
-1. **Main UI Thread**: Runs the `iced` event loop, processes user interactions, updates authoritative presentation state, and handles window rendering.
-2. **NDI Sender Thread**: Emits high-quality video frames asynchronously at 30 fps without blocking the UI thread.
+1. **Main UI Thread**: Runs the GPUI event loop, processes user interactions, updates authoritative presentation state, and handles window rendering.
+2. **NDI Sender Thread**: Emits high-quality video frames asynchronously at the output frame rate (60 fps by default) without blocking the UI thread.
 3. **Recording Pipeline**: Receives BGRA framebuffers through a bounded mpsc queue to prevent memory blow-up under heavy GPU/disk load, encoding to H.264 via FFmpeg.
 4. **Triggers Subsystem**: Axum HTTP server and OSC UDP listener run on Tokio worker threads, sending triggering actions into the UI's subscription channel.
 
@@ -87,4 +95,4 @@ The root `MainWindow::update` function routes each variant cleanly to `feature::
 The Looks Matrix decouples live slide triggers from physical output destinations:
 - **Layer Masking**: Supports independent suppression of Slides, Backgrounds, Props, and Masks per output.
 - **Theme Overrides**: Allows assigning clean, high-contrast themes for confidence / stage monitors while rendering full graphic backgrounds to the main audience output.
-- **Output Targets**: Routes to multi-monitor physical displays (via iced secondary windows) and network endpoints (via NDI streams).
+- **Output Targets**: Routes to multi-monitor physical displays (via GPUI secondary windows) and network endpoints (via NDI streams).

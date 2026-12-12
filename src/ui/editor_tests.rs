@@ -37,38 +37,52 @@ fn open_editor(
     Arc<Database>,
     Presentation,
 ) {
+    // The window is given scratch settings: a test that read — or wrote —
+    // the operator's own configuration would change the app they use, and the
+    // next run would find the triggers panel taller than the screen.
+    open_editor_with_config(cx, pres, scratch_config())
+}
+
+/// Open the editor with settings the test chose.
+fn open_editor_with_config(
+    cx: &mut TestAppContext,
+    pres: &Presentation,
+    app_config: crate::config::Config,
+) -> (
+    gpui_kit::AnyWindowHandle,
+    Entity<MainWindow>,
+    Arc<Database>,
+    Presentation,
+) {
     let db = Arc::new(Database::in_memory().expect("the library opens"));
     let stored = PresentationRepository::new(Arc::clone(&db))
         .create_presentation_with_slides(&pres.name, &pres.slides)
         .expect("the presentation is stored");
 
-    // The window is given scratch settings: a test that read — or wrote —
-    // the operator's own configuration would change the app they use, and the
-    // next run would find the triggers panel taller than the screen.
-    let app_config = scratch_config();
-
     let library = Arc::clone(&db);
-    let opened = cx.update(|cx| {
-        gpui_kit::open_window(
-            gpui_kit::WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
-                    origin: Default::default(),
-                    size: gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)),
-                })),
-                focus: false,
-                show: false,
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| cx.new(|cx| MainWindow::new(db, app_config, window, cx)),
-        )
-    });
-    let (window, entity) = opened.expect("the editor window opens");
-    cx.update_window(window, |_, window, cx| {
+    // The kit's window helper is asynchronous now, but a test can open the
+    // window directly: it is exactly the window the app opens, wrapped in
+    // the component library's Root.
+    let built: std::rc::Rc<std::cell::RefCell<Option<Entity<MainWindow>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let entity_slot = std::rc::Rc::clone(&built);
+    let window = cx.open_window(
+        gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)),
+        move |window, cx| {
+            let entity = cx.new(|cx| MainWindow::new(db, app_config, window, cx));
+            *entity_slot.borrow_mut() = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        },
+    );
+    let entity = built
+        .borrow()
+        .clone()
+        .expect("the editor is built when the window opens");
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
     })
     .expect("the window renders");
-    (window, entity, library, stored)
+    (window.into(), entity, library, stored)
 }
 
 /// Settings that live in a scratch file, never in the operator's own.
@@ -111,6 +125,108 @@ fn with_editor<R>(
             })
             .ok()
     })
+}
+
+/// A macro is saved with the settings, so it has to be there after a restart:
+/// a macro that only exists in the file is a macro the operator cannot run.
+#[gpui_kit::test]
+fn a_saved_macro_is_loaded_at_startup(cx: &mut TestAppContext) {
+    prepare(cx);
+
+    let mut config = scratch_config();
+    let mut saved = crate::triggers::automation::Macro::new("Lower third");
+    saved.add_step(0, crate::domain::Action::ClearOutput);
+    config.triggers.macros = vec![saved.clone()];
+
+    let pres = presentation();
+    let (_, entity, _, _) = open_editor_with_config(cx, &pres, config);
+
+    let loaded = cx.read_entity(&entity, |w, _| w.triggers.manager.macros.clone());
+    assert_eq!(
+        loaded,
+        vec![saved],
+        "the saved macro is in the manager that runs it"
+    );
+}
+
+/// A cue is an automation the operator writes on a slide, so the panel has
+/// to be able to write one: a cue that only exists in a file is a cue the
+/// operator cannot create.
+#[gpui_kit::test]
+fn a_cue_can_be_created_from_the_panel(cx: &mut TestAppContext) {
+    prepare(cx);
+    let pres = presentation();
+    let (window, entity, _db, stored) = open_editor(cx, &pres);
+    edit_the_slide(cx, window, &entity, &stored);
+
+    with_editor(cx, window, &entity, |w, window, cx| {
+        w.handle_message(
+            crate::ui::messages::Message::CueInspector(
+                crate::ui::cue_inspector::Message::OpenList(0),
+            ),
+            window,
+            cx,
+        );
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .expect("the window renders");
+    cx.update_window(window, |_, window, cx| window.click("cue-list-add", cx))
+        .expect("the window renders");
+
+    let cues = cx.read_entity(&entity, |w, _| {
+        w.editor
+            .editing
+            .as_ref()
+            .expect("a presentation is open")
+            .slides[0]
+            .cues
+            .clone()
+    });
+    assert_eq!(cues.len(), 1, "the panel added a cue to the slide");
+    assert_eq!(cues[0].name, "Cue 1");
+    assert!(!cues[0].enabled, "a new cue starts switched off");
+    assert_eq!(
+        cx.read_entity(&entity, |w, _| w.cue_inspector.cue),
+        Some(0),
+        "the inspector opened on the new cue"
+    );
+}
+
+/// A cue the operator cannot remove is a cue they are stuck with.
+#[gpui_kit::test]
+fn a_cue_can_be_removed_from_the_panel(cx: &mut TestAppContext) {
+    prepare(cx);
+    let pres = presentation();
+    let (window, entity, _db, stored) = open_editor(cx, &pres);
+    edit_the_slide(cx, window, &entity, &stored);
+
+    with_editor(cx, window, &entity, |w, window, cx| {
+        w.handle_message(
+            crate::ui::messages::Message::CueInspector(crate::ui::cue_inspector::Message::Add),
+            window,
+            cx,
+        );
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .expect("the window renders");
+    cx.update_window(window, |_, window, cx| window.click("cue-remove", cx))
+        .expect("the window renders");
+
+    let cues = cx.read_entity(&entity, |w, _| {
+        w.editor
+            .editing
+            .as_ref()
+            .expect("a presentation is open")
+            .slides[0]
+            .cues
+            .clone()
+    });
+    assert!(cues.is_empty(), "the panel removed the cue");
+    assert_eq!(
+        cx.read_entity(&entity, |w, _| w.cue_inspector.cue),
+        None,
+        "the inspector closed when the last cue went"
+    );
 }
 
 /// Put the editor into Edit mode with the slide open, the way the operator
@@ -1506,6 +1622,35 @@ fn the_black_button_blacks_and_unblacks(cx: &mut TestAppContext) {
     );
 }
 
+/// A blacked-out screen is black, not "No signal": the output window says
+/// "No signal" only when there is no picture at all.
+#[gpui_kit::test]
+fn a_black_screen_publishes_a_black_frame(cx: &mut TestAppContext) {
+    prepare(cx);
+    let pres = presentation();
+    let (_window, _entity, _db, stored) = open_editor(cx, &pres);
+    let (window, entity) = open_the_show(cx, &stored);
+
+    with_editor(cx, window, &entity, |w, _window, cx| {
+        w.output.black_screen = true;
+        crate::ui::compositor::request_if_changed(w, cx);
+    });
+
+    let image = cx
+        .read_entity(&entity, |w, _| {
+            w.compositor
+                .slot
+                .latest(crate::ui::output::AUDIENCE_SCREEN_ID)
+        })
+        .expect("the black frame is published")
+        .1;
+    let bytes = image.as_bytes(0).expect("the frame has pixels");
+    assert!(
+        bytes.chunks(4).all(|pixel| pixel == [0, 0, 0, 255]),
+        "every pixel is opaque black"
+    );
+}
+
 /// The broadcast's "Live" switch is a toggle.
 ///
 /// The operator takes the stream off the air with the switch and puts it
@@ -2302,6 +2447,51 @@ fn the_broadcast_follows_the_audience_out_of_black(cx: &mut TestAppContext) {
     );
 }
 
+/// The audience window opens from the operator's toggle and closes again.
+///
+/// The platform opens a window asynchronously, so the handle arrives after
+/// the toggle. The test waits for it the way the app's event loop does: a
+/// window that is booked but never arrives is a projector that stays dark.
+#[gpui_kit::test]
+fn the_audience_window_opens_and_closes(cx: &mut TestAppContext) {
+    prepare(cx);
+    let pres = presentation();
+    let (window, entity, _db, _stored) = open_editor(cx, &pres);
+
+    with_editor(cx, window, &entity, |w, window, cx| {
+        w.handle_message(crate::ui::messages::Message::ToggleOutputWindow, window, cx);
+    });
+    cx.run_until_parked();
+    let opened = cx
+        .read_entity(&entity, |w, _| {
+            w.output
+                .windows
+                .get(crate::ui::output::AUDIENCE_SCREEN_ID)
+                .cloned()
+        })
+        .expect("the audience window opens");
+    assert!(
+        cx.read_entity(&entity, |w, _| w.output.opening_windows.is_empty()),
+        "the open is finished"
+    );
+    cx.update_window(opened, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .expect("the audience window renders");
+
+    with_editor(cx, window, &entity, |w, window, cx| {
+        w.handle_message(crate::ui::messages::Message::ToggleOutputWindow, window, cx);
+    });
+    assert!(
+        !cx.read_entity(&entity, |w, _| {
+            w.output
+                .windows
+                .contains_key(crate::ui::output::AUDIENCE_SCREEN_ID)
+        }),
+        "the audience window is closed"
+    );
+}
+
 /// The mask the operator picks is the mask the output shows.
 ///
 /// The renderer draws a letterbox, an oval, a frame border and a custom
@@ -2992,6 +3182,40 @@ fn the_groups_window_opens(cx: &mut TestAppContext) {
     assert!(found, "the groups window is on the screen");
 }
 
+/// A label is a field of the slide, not a line in the speaker's notes: the
+/// notes stay what the speaker reads.
+#[gpui_kit::test]
+fn a_label_is_kept_out_of_the_notes(cx: &mut TestAppContext) {
+    prepare(cx);
+    let pres = presentation();
+    let (window, entity, _db, stored) = open_editor(cx, &pres);
+    edit_the_slide(cx, window, &entity, &stored);
+
+    with_editor(cx, window, &entity, |w, window, cx| {
+        w.handle_message(
+            crate::ui::messages::Message::Groups(crate::ui::groups::Message::Open),
+            window,
+            cx,
+        );
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .expect("the window renders");
+    cx.update_window(window, |_, window, cx| {
+        window.click("group-label-Repeat", cx)
+    })
+    .expect("the window renders");
+
+    let slide = cx.read_entity(&entity, |w, _| {
+        w.get_current_slide().cloned().expect("a slide is open")
+    });
+    assert_eq!(
+        slide.label.as_deref(),
+        Some("Repeat"),
+        "the label is on the slide"
+    );
+    assert_eq!(slide.notes, None, "the notes stay the speaker's own");
+}
+
 /// The clear groups window opens when the operator asks for it.
 #[gpui_kit::test]
 fn the_clear_groups_window_opens(cx: &mut TestAppContext) {
@@ -3052,6 +3276,9 @@ fn every_settings_page_opens(cx: &mut TestAppContext) {
                 cx,
             );
         });
+        // The window opens asynchronously; let the open finish the way the
+        // app's own event loop would.
+        cx.run_until_parked();
         // The settings open in their own window, so the assertion looks there.
         let settings_handle = cx
             .read_entity(&entity, |w, _| w.output.settings_window.clone())
@@ -3086,6 +3313,9 @@ fn clicking_a_settings_tab_keeps_the_settings_window_open(cx: &mut TestAppContex
             cx,
         );
     });
+    // The window opens asynchronously; let the open finish the way the
+    // app's own event loop would.
+    cx.run_until_parked();
     let settings_handle = cx
         .read_entity(&entity, |w, _| w.output.settings_window.clone())
         .expect("the settings window opens");
@@ -3127,6 +3357,9 @@ fn the_close_button_closes_the_settings_window(cx: &mut TestAppContext) {
             cx,
         );
     });
+    // The window opens asynchronously; let the open finish the way the
+    // app's own event loop would.
+    cx.run_until_parked();
     let settings_handle = cx
         .read_entity(&entity, |w, _| w.output.settings_window.clone())
         .expect("the settings window opens");
@@ -3180,6 +3413,9 @@ fn the_group_chip_sets_and_clears_the_slide_group(cx: &mut TestAppContext) {
             cx,
         );
     });
+    // The window opens asynchronously; let the open finish the way the
+    // app's own event loop would.
+    cx.run_until_parked();
     let settings_handle = cx
         .read_entity(&entity, |w, _| w.output.settings_window.clone())
         .expect("the settings window opens");
@@ -3445,6 +3681,50 @@ fn right_clicking_a_slide_opens_it_for_editing(cx: &mut TestAppContext) {
         cx.read_entity(&entity, |w, _| w.editor.selected_slide_index),
         Some(1),
         "the right slide is open"
+    );
+}
+
+/// The show's slide menu sets the slide's transition: the operator picks
+/// the motion for the slide that is on the screen.
+#[gpui_kit::test]
+fn the_slide_menu_sets_the_transition(cx: &mut TestAppContext) {
+    prepare(cx);
+    let mut pres = presentation();
+    let mut second = crate::domain::Slide::new_text("Second".to_string());
+    second.id = "slide-2".to_string();
+    pres.slides.push(second);
+    let (window, entity, _db, stored) = open_editor(cx, &pres);
+
+    with_editor(cx, window, &entity, |w, window, cx| {
+        crate::ui::navigation::open_presentation(w, stored.id.clone(), window, cx);
+        w.shell.current_mode = ViewMode::Show;
+        cx.notify();
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .expect("the window renders");
+    cx.update_window(window, |_, window, cx| {
+        window.right_click("slide-tile-1", cx)
+    })
+    .expect("the window renders");
+    cx.update_window(window, |_, window, cx| {
+        window.click("ctx-slide-transition", cx)
+    })
+    .expect("the window renders");
+    cx.update_window(window, |_, window, cx| {
+        window.click("ctx-transition-fade", cx)
+    })
+    .expect("the window renders");
+
+    let transition = cx.read_entity(&entity, |w, _| {
+        w.presenting
+            .presentation
+            .as_ref()
+            .and_then(|pres| pres.slides.get(1))
+            .map(|slide| slide.transition)
+    });
+    assert!(
+        matches!(transition, Some(crate::domain::Transition::Fade { .. })),
+        "the slide fades: {transition:?}"
     );
 }
 

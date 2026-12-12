@@ -98,6 +98,7 @@ pub struct MainWindow {
     pub(crate) capture_preset_name_input: Entity<InputState>,
     pub(crate) clear_groups_name_input: Entity<InputState>,
     pub(crate) cue_name_input: Entity<InputState>,
+    pub(crate) cue_argument_input: Entity<InputState>,
     pub(crate) groups_name_input: Entity<InputState>,
     pub(crate) ndi_source_input: Entity<InputState>,
     pub(crate) output_label_input: Entity<InputState>,
@@ -157,6 +158,10 @@ impl MainWindow {
         let mut trigger_manager = crate::triggers::TriggerManager::default();
         trigger_manager.http_port = app_config.triggers.http_port;
         trigger_manager.osc_port = app_config.triggers.osc_port;
+        // The macros are saved with the rest of the settings, so they are
+        // handed to the manager that runs them: a macro that is only in the
+        // file is a macro that does not exist the next morning.
+        trigger_manager.macros = app_config.triggers.macros.clone();
         let rx = Arc::new(std::sync::Mutex::new(trigger_manager.subscribe()));
         let http_port_str = app_config.triggers.http_port.to_string();
         let osc_port_str = app_config.triggers.osc_port.to_string();
@@ -181,6 +186,10 @@ impl MainWindow {
         let make_input =
             |cx: &mut Context<Self>, window: &mut Window| cx.new(|cx| InputState::new(window, cx));
         let make_slider = |cx: &mut Context<Self>| cx.new(|_cx| SliderState::new());
+
+        // The operator's own groups are part of their environment, so they
+        // are loaded with the rest of the settings.
+        let groups = crate::ui::groups::GroupsState::from_config(&app_config.groups);
 
         let mut window_state = Self {
             shell,
@@ -227,7 +236,7 @@ impl MainWindow {
             calendar: crate::ui::calendar::CalendarState::new(),
             cue_inspector: crate::ui::cue_inspector::CueSelection::default(),
             clear_groups: crate::ui::clear_groups::ClearGroupsState::new(),
-            groups: crate::ui::groups::GroupsState::new(),
+            groups,
             test_pattern: crate::ui::test_pattern::TestPatternState::default(),
             canvas: CanvasState::default(),
             compositor,
@@ -278,6 +287,7 @@ impl MainWindow {
             capture_preset_name_input: make_input(cx, window),
             clear_groups_name_input: make_input(cx, window),
             cue_name_input: make_input(cx, window),
+            cue_argument_input: make_input(cx, window),
             groups_name_input: make_input(cx, window),
             ndi_source_input: make_input(cx, window),
             output_label_input: make_input(cx, window),
@@ -366,6 +376,7 @@ impl MainWindow {
                 };
                 entity.update(cx, |w, cx| {
                     crate::ui::stage::clock_tick(w);
+                    crate::ui::timeline::tick(w, cx);
                     cx.notify();
                 });
             }
@@ -611,11 +622,15 @@ impl MainWindow {
             Message::Noop => {}
             Message::EscapePressed => crate::ui::navigation::escape_pressed(self, window, cx),
             Message::StartupConfig => {
-                if self.app_config.triggers.http_enabled {
-                    self.triggers.manager.start_http();
+                if self.app_config.triggers.http_enabled
+                    && let Err(e) = self.triggers.manager.start_http()
+                {
+                    self.set_error(e.to_string());
                 }
-                if self.app_config.triggers.osc_enabled {
-                    self.triggers.manager.start_osc();
+                if self.app_config.triggers.osc_enabled
+                    && let Err(e) = self.triggers.manager.start_osc()
+                {
+                    self.set_error(e.to_string());
                 }
             }
             Message::DismissError => {
@@ -700,17 +715,10 @@ impl MainWindow {
             }
             Message::ShowSlideContextMenu(i) => {
                 self.presenting.slide_context_index = Some(i);
+                self.presenting.transition_submenu = false;
                 if self.presenting.slide_context_pos.is_none() {
                     self.presenting.slide_context_pos = Some(Point::new(0.0, 0.0));
                 }
-                cx.notify();
-            }
-            Message::ShowSlideGroupSubmenu => {
-                self.presenting.group_submenu = !self.presenting.group_submenu;
-                cx.notify();
-            }
-            Message::ShowSlideCueSubmenu => {
-                self.presenting.cue_submenu = !self.presenting.cue_submenu;
                 cx.notify();
             }
             Message::ShowSlideTransitionSubmenu => {
@@ -719,8 +727,6 @@ impl MainWindow {
             }
             Message::HideSlideContextMenu => {
                 self.presenting.slide_context_index = None;
-                self.presenting.group_submenu = false;
-                self.presenting.cue_submenu = false;
                 self.presenting.transition_submenu = false;
                 cx.notify();
             }
@@ -1193,7 +1199,11 @@ impl MainWindow {
                 crate::ui::shell::menu::export_themes(self, window, cx);
                 true
             }
-            "ExportPdf" | "PrintPresentation" => {
+            "ExportPdf" => {
+                crate::ui::import_export::export_pdf(self, cx);
+                true
+            }
+            "PrintPresentation" => {
                 crate::ui::import_export::print_presentation(self, cx);
                 true
             }
@@ -1720,6 +1730,17 @@ impl MainWindow {
                 } else {
                     self.editor.selected_slide_index.unwrap_or(0)
                 };
+                // The inspector reads the slide being edited, so the slide
+                // the show is on becomes the selected one: otherwise the cue
+                // it shows belongs to another slide than the one on screen.
+                if self
+                    .editor
+                    .editing
+                    .as_ref()
+                    .is_some_and(|pres| index < pres.slides.len())
+                {
+                    self.editor.selected_slide_index = Some(index);
+                }
                 let has_cues = self
                     .editor
                     .editing
@@ -1827,6 +1848,7 @@ fn input_is_focused(w: &MainWindow, window: &Window, cx: &mut Context<MainWindow
         w.capture_preset_name_input.read(cx).focus_handle(cx),
         w.clear_groups_name_input.read(cx).focus_handle(cx),
         w.cue_name_input.read(cx).focus_handle(cx),
+        w.cue_argument_input.read(cx).focus_handle(cx),
         w.groups_name_input.read(cx).focus_handle(cx),
         w.ndi_source_input.read(cx).focus_handle(cx),
         w.output_label_input.read(cx).focus_handle(cx),
@@ -2013,6 +2035,13 @@ fn wire_inputs(w: &MainWindow, cx: &mut Context<MainWindow>) {
             cx,
         );
     });
+    subscribe_input(cx, &w.cue_argument_input, |this, value, cx| {
+        crate::ui::cue_inspector::update(
+            this,
+            crate::ui::cue_inspector::Message::ArgumentChanged(value),
+            cx,
+        );
+    });
     subscribe_input(cx, &w.groups_name_input, |this, value, cx| {
         crate::ui::groups::update(
             this,
@@ -2107,6 +2136,7 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep the panel fields in step with the model before drawing.
         crate::ui::inspector::sync_inputs(self, window, cx);
+        crate::ui::cue_inspector::sync_inputs(self, window, cx);
         crate::ui::output::sync_inputs(self, window, cx);
         crate::ui::slides::sync_inputs(self, window, cx);
         crate::ui::songs::sync_inputs(self, window, cx);
@@ -3377,6 +3407,112 @@ fn slide_context_menu(w: &mut MainWindow, cx: &mut Context<MainWindow>) -> AnyEl
                     w.handle_message(Message::PresentingSelectSlide(index), window, cx);
                 })),
         );
+
+    // The slide's transition belongs to the show's own menu: the operator
+    // picks the motion for the slide that is on the screen. The list is
+    // opened by its own entry, so the menu stays short.
+    let current = w
+        .presenting
+        .presentation
+        .as_ref()
+        .and_then(|pres| pres.slides.get(index))
+        .map(|slide| slide.transition)
+        .unwrap_or_default();
+    let duration = match current {
+        crate::domain::Transition::Cut => 500,
+        other => other.duration_ms(),
+    };
+    let mut menu = menu.child(
+        Button::new("ctx-slide-transition")
+            .label(if w.presenting.transition_submenu {
+                "Transition ▾"
+            } else {
+                "Transition ▸"
+            })
+            .ghost()
+            .small()
+            .w_full()
+            .on_click(cx.listener(|w, _, window, cx| {
+                w.handle_message(Message::ShowSlideTransitionSubmenu, window, cx);
+            })),
+    );
+    if w.presenting.transition_submenu {
+        let choices = [
+            ("Cut", crate::domain::Transition::Cut),
+            (
+                "Fade",
+                crate::domain::Transition::Fade {
+                    duration_ms: duration,
+                },
+            ),
+            (
+                "Dissolve",
+                crate::domain::Transition::Dissolve {
+                    duration_ms: duration,
+                },
+            ),
+            (
+                "Slide",
+                crate::domain::Transition::Slide {
+                    duration_ms: duration,
+                },
+            ),
+            (
+                "Push",
+                crate::domain::Transition::Push {
+                    duration_ms: duration,
+                    direction: 1,
+                },
+            ),
+            (
+                "Zoom",
+                crate::domain::Transition::Zoom {
+                    duration_ms: duration,
+                },
+            ),
+            (
+                "Flip",
+                crate::domain::Transition::Flip {
+                    duration_ms: duration,
+                },
+            ),
+            (
+                "Clock",
+                crate::domain::Transition::Clock {
+                    duration_ms: duration,
+                },
+            ),
+            (
+                "Wipe",
+                crate::domain::Transition::Wipe {
+                    duration_ms: duration,
+                    angle_deg: 0,
+                },
+            ),
+        ];
+        for (label, transition) in choices {
+            let active = std::mem::discriminant(&current) == std::mem::discriminant(&transition);
+            menu = menu.child(
+                Button::new(SharedString::from(format!(
+                    "ctx-transition-{}",
+                    label.to_lowercase()
+                )))
+                .label(if active {
+                    format!("✓ {label}")
+                } else {
+                    label.to_string()
+                })
+                .ghost()
+                .small()
+                .w_full()
+                .on_click(cx.listener(move |w, _, _window, cx| {
+                    w.presenting.slide_context_index = None;
+                    w.presenting.transition_submenu = false;
+                    crate::ui::slides::set_live_transition(w, index, transition, cx);
+                })),
+            );
+        }
+    }
     // The backdrop comes first and the menu above it, so a click on the
     // menu reaches the menu and not the backdrop that closes it.
     div()

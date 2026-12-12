@@ -6,7 +6,7 @@
 [![Tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fvincentzhangz%2F98482a1448f7b055a193c05f9acf683b%2Fraw%2Fopenpresenter-junit-tests.json)](https://github.com/vincentzhangz/openpresenter/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fvincentzhangz%2F98482a1448f7b055a193c05f9acf683b%2Fraw%2Fopenpresenter-lcov-coverage.json)](https://github.com/vincentzhangz/openpresenter/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.97%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.99%2B-orange.svg)](https://www.rust-lang.org/)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
 OpenPresenter is a live presentation tool built entirely in Rust. It targets live production environments where reliability, low latency, and NDI/multi-screen video output matter. The entire stack — UI, renderer, database, media pipeline, and HTTP/OSC trigger system — lives in a single codebase with no Electron or web runtime.
@@ -51,7 +51,7 @@ OpenPresenter is a live presentation tool built entirely in Rust. It targets liv
 | **Package Import / Export**  | OpenPresenter Package (`.opp` zip bundle) import/export directly in presentation list       |
 | **Transitions**              | Cut, Fade, and Slide (horizontal wipe) with per-slide duration                              |
 | **Props & Overlays**         | Lower-thirds, logo bugs, alerts, and saved visibility Looks                                 |
-| **NDI Output**               | Real-time 30 fps NDI stream via NDI SDK v6 FFI bindings with toggleable live navbar badge   |
+| **NDI Output**               | Real-time NDI stream via NDI SDK v6 FFI bindings, 60 fps by default, with toggleable live navbar badge |
 | **GPU Text Rendering**       | Hardware-accelerated text via [glyphon](https://github.com/grovesNL/glyphon) + wgpu          |
 | **Software Renderer**        | CPU BGRA rasteriser with shadow, outline, shape rasterisation, and alpha blending fallback |
 | **Video Decoding**           | Modern FFmpeg 9-backed frame decoder with hardware acceleration paths where available       |
@@ -64,7 +64,7 @@ OpenPresenter is a live presentation tool built entirely in Rust. It targets liv
 | **Themes**                   | Reusable slide visual themes stored in SQLite database with import/export capabilities      |
 | **Service Planning**         | Service plans with ordered items backed by SQLite                                           |
 | **Bible Database**           | Scripture database with FTS5 search (translations, books, chapters, verses)                 |
-| **CI & Quality Assurance**   | Automated test suite (130+ unit tests), zero-warning clippy and rustfmt enforcement         |
+| **CI & Quality Assurance**   | Automated suite of 400+ unit and integration tests, zero-warning clippy and rustfmt enforcement |
 
 ---
 
@@ -91,7 +91,7 @@ loaded; undo/redo and settings work everywhere:
 | <kbd>Cmd/Ctrl</kbd> + <kbd>1</kbd> – <kbd>6</kbd> | Same as F1 – F6 |
 | <kbd>B</kbd> | Toggle **Blackout** (instant black screen across outputs & NDI) |
 | <kbd>?</kbd> | Toggle the shortcuts overlay |
-| <kbd>Cmd</kbd> + <kbd>,</kbd> / <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open Settings Modal |
+| <kbd>Cmd</kbd> + <kbd>,</kbd> / <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open the Preferences window |
 
 ---
 
@@ -108,12 +108,17 @@ Comprehensive documentation is available in the [`docs/`](docs/) directory:
 
 ## Architecture
 
+OpenPresenter is built on **GPUI 0.3**, Zed's GPU-accelerated UI engine (the
+official `gpui` and `gpui_platform` crates). The `gpui-kit` facade supplies the
+styled component library (`Button`, `Input`, `Slider`, `Switch`, `Icon`) and
+the UI testing harness on top of the same engine.
+
 ```
 src/
 ├── domain/         # Core data model (was `slides/`) — Presentation, Slide, Object,
 │                   #   Cue, Action, Playlist, Prop, Look, SlideTheme, Song, Bible*
 ├── db/             # SQLite persistence (rusqlite) with versioned migrations
-├── services/       # Business logic over repositories; pure orchestration (no iced)
+├── services/       # Business logic over repositories; pure orchestration (no GPUI)
 ├── render/         # Software BGRA rasteriser + GPU glyphon/wgpu text renderer
 ├── ndi/            # FFI bindings to NDI SDK v6; async sender loop
 ├── media/          # FFmpeg video decoder, rodio audio player
@@ -122,7 +127,7 @@ src/
 ├── output/         # Multi-screen output / NDI output-window management
 ├── import/         # OpenLyrics XML + OPP zip import/export
 ├── config.rs       # TOML config with platform-aware data directories
-└── ui/             # iced 0.14 application
+└── ui/             # GPUI 0.3 application
     ├── main_window.rs  # Root window: update / view / subscription / error handling
     ├── messages.rs     # Root Message + ViewMode / SidebarTab / RightDockTab enums
     ├── state.rs        # Per-feature State structs (Editor, Presenting, Shell, …)
@@ -137,18 +142,19 @@ src/
 
 **Layer dependency direction (acyclic):** `ui → services → db / domain`;
 `ui → triggers`; `ui → render / media / ndi`. Nothing outside `ui` may depend on
-`iced`. New editor/feature messages use nested `Message` enums wired by `From`,
-so the root `Message` enum is not expanded with new feature variants.
+`gpui` / `gpui_kit`. New editor/feature messages use nested `Message` enums
+wired by `From`, so the root `Message` enum is not expanded with new feature
+variants.
 
 **Thread model**
 
 | Thread       | Role                                                           |
 | ------------ | -------------------------------------------------------------- |
-| Main         | iced event loop + UI rendering                                 |
-| NDI sender   | 30 fps async task — renders frame, sends via NDI, sleeps       |
+| Main         | GPUI event loop + UI rendering                                 |
+| NDI sender   | Async task at the output's frame rate — renders a frame, sends via NDI, sleeps |
 | Encoder      | Bounded channel consumer — receives BGRA frames, encodes H.264 |
-| HTTP server  | axum tokio task — sends `TriggerAction` over mpsc channel      |
-| OSC listener | UDP tokio task — decodes OSC packets, sends `TriggerAction`    |
+| HTTP server  | axum tokio task — sends `Action` over mpsc channel             |
+| OSC listener | UDP tokio task — decodes OSC packets, sends `Action`           |
 
 All cross-thread communication uses `tokio::sync::mpsc`; the UI receives trigger actions via a single subscription channel.
 
@@ -159,7 +165,7 @@ All cross-thread communication uses `tokio::sync::mpsc`; the UI receives trigger
 ### macOS (primary platform)
 
 - **Xcode Command Line Tools** — `xcode-select --install`
-- **Rust 1.97+** — [rustup.rs](https://rustup.rs/)
+- **Rust 1.99+** — [rustup.rs](https://rustup.rs/)
 - **FFmpeg 7+** — `brew install ffmpeg`
 - **pkg-config** — `brew install pkgconf`
 - **NDI SDK v6** _(optional — stub mode available without it)_ — [ndi.video/for-developers](https://ndi.video/for-developers/ndi-sdk/)
@@ -176,7 +182,7 @@ sudo apt-get install -y \
 ### Windows
 
 - Visual Studio Build Tools 2022
-- Rust 1.97+ via rustup
+- Rust 1.99+ via rustup
 - [vcpkg](https://vcpkg.io/) for FFmpeg (`vcpkg install ffmpeg:x64-windows`)
 - NDI SDK for Windows
 
@@ -250,13 +256,18 @@ height = 1080
 
 [ndi]
 source_name = "OpenPresenter"
+frame_rate  = 60
 
-[http_trigger]
-port = 9090
-
-[osc_trigger]
-port = 9000
+[triggers]
+http_port    = 9090
+osc_port     = 9000
+http_enabled = false
+osc_enabled  = false
 ```
+
+The HTTP and OSC listeners are **off by default**: they accept unauthenticated
+control commands on every interface, so enable them only on a trusted network.
+The full settings reference is in [`docs/configuration.md`](docs/configuration.md).
 
 ---
 
@@ -281,12 +292,17 @@ cargo doc --no-deps --open
 
 ### HTTP Trigger API
 
+Listeners are off by default (`triggers.http_enabled`). Every route is served
+in three forms — the canonical `/api/...` path, the `/action/...` alias and
+the short path a controller is usually configured with — and the complete
+list is in [`docs/api_and_control.md`](docs/api_and_control.md).
+
 | Method | Path                       | Action                                   |
 | ------ | -------------------------- | ---------------------------------------- |
 | `GET`  | `/api/status`              | Health check                             |
-| `POST` | `/api/slides/next`         | Next slide                               |
-| `POST` | `/api/slides/prev`         | Previous slide                           |
-| `POST` | `/api/slides/goto/{index}` | Go to slide by index                     |
+| `POST` | `/api/slides/next`         | Next slide (`/action/next`, `/next`)     |
+| `POST` | `/api/slides/prev`         | Previous slide (`/action/prev`, `/prev`) |
+| `POST` | `/api/slides/goto/{index}` | Go to slide by index (`/action/slide/{index}`, `/slide/{index}`) |
 | `POST` | `/api/black/{on}`          | Black screen (`true`/`1`/`on` to enable) |
 | `POST` | `/api/clear`               | Clear output                             |
 | `POST` | `/api/timer/start`         | Start timer                              |

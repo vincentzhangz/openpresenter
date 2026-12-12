@@ -136,22 +136,52 @@ pub(crate) fn open_settings(
         // handle behind: opening is what notices and starts a fresh one.
         w.output.settings_window = None;
     }
+    // A window that is still opening is the window the operator asked for:
+    // a second request would open a second Preferences.
+    if w.output.settings_opening {
+        w.output.settings_open = true;
+        w.output.settings_status_message = None;
+        cx.notify();
+        return;
+    }
     // The open draws the new window right away, and that draw updates the
     // main window. Queueing it as an app-level deferred effect keeps it
     // off the current update so the draw never leases the main window
     // twice.
     let main = cx.entity();
-    cx.defer(
-        move |cx| match crate::ui::settings_window::open(main.clone(), cx) {
-            Ok(handle) => {
-                main.update(cx, |w, _cx| {
-                    w.output.settings_window = Some(handle);
-                    w.output.settings_open = true;
-                });
+    let weak = main.downgrade();
+    w.output.settings_opening = true;
+    cx.defer(move |cx| {
+        let opened = crate::ui::settings_window::open(main.clone(), cx);
+        cx.spawn(async move |cx| {
+            match opened.await {
+                Ok((handle, _view)) => {
+                    let _ = weak.update(cx, |w, cx| {
+                        w.output.settings_opening = false;
+                        if w.output.settings_open {
+                            w.output.settings_window = Some(handle);
+                        } else {
+                            // The operator closed the panel while the
+                            // window was still opening: the window has no
+                            // reason to be there.
+                            let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+                        }
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    log::error!("[settings] could not open the preferences window: {e}");
+                    let _ = weak.update(cx, |w, cx| {
+                        w.output.settings_opening = false;
+                        w.output.settings_open = false;
+                        w.set_error(format!("Could not open the preferences window: {e}"));
+                        cx.notify();
+                    });
+                }
             }
-            Err(e) => log::error!("[settings] could not open the preferences window: {e}"),
-        },
-    );
+        })
+        .detach();
+    });
     w.output.settings_open = true;
     w.output.settings_status_message = None;
     cx.notify();
@@ -805,7 +835,7 @@ pub(crate) fn close_output_window(w: &mut MainWindow, cx: &mut Context<MainWindo
 /// Every window output in the manager can have a window: that is what makes
 /// a second projector or a second screen possible.
 fn open_window_for_output(id: &str, w: &mut MainWindow, cx: &mut Context<MainWindow>) {
-    if w.output.windows.contains_key(id) {
+    if w.output.windows.contains_key(id) || w.output.opening_windows.contains(id) {
         return;
     }
     let Some(output) = w.output.manager.get(id).cloned() else {
@@ -823,13 +853,42 @@ fn open_window_for_output(id: &str, w: &mut MainWindow, cx: &mut Context<MainWin
         let slot = Arc::clone(&w.presenting.stage_slot);
         let main = cx.entity();
         let bounds = output_bounds(w, id, cx);
-        match crate::ui::stage_window::open(slot, main, bounds, cx) {
-            Ok(handle) => {
-                w.output.windows.insert(id.to_string(), handle);
-                log::info!("[output] the '{id}' stage window is open");
+        // The window is not there until the platform has opened it, so the
+        // id is marked while the open is in flight. A sync in between must
+        // not ask for the same window again.
+        w.output.opening_windows.insert(id.to_string());
+        let screen = id.to_string();
+        let opened = crate::ui::stage_window::open(slot, main, bounds, cx);
+        cx.spawn(async move |this, cx| {
+            match opened.await {
+                Ok((handle, _view)) => {
+                    let _ = this.update(cx, |w, cx| {
+                        w.output.opening_windows.remove(&screen);
+                        if wants_window(w, &screen, true) {
+                            w.output.windows.insert(screen.clone(), handle);
+                            log::info!("[output] the '{screen}' stage window is open");
+                        } else {
+                            // The operator turned the screen off while the
+                            // window was opening.
+                            let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+                        }
+                        // The route may have changed kind while the window
+                        // was opening: the sync opens the window the screen
+                        // asks for now.
+                        sync_output_windows(w, cx);
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |w, _cx| {
+                        w.output.opening_windows.remove(&screen);
+                        log::error!("[output] could not open the '{screen}' window: {e}");
+                        w.set_error(format!("Could not open the output window: {e}"));
+                    });
+                }
             }
-            Err(e) => log::error!("[output] could not open the '{id}' window: {e}"),
-        }
+        })
+        .detach();
         return;
     }
 
@@ -841,21 +900,67 @@ fn open_window_for_output(id: &str, w: &mut MainWindow, cx: &mut Context<MainWin
     // only decides how it opens.
     let fullscreen = id == AUDIENCE_SCREEN_ID && w.output.is_fullscreen;
     let main = cx.entity();
-
-    match crate::ui::output_window::open(slot, route_slot, screen_id, main, bounds, fullscreen, cx)
-    {
-        Ok((handle, _entity)) => {
-            if id == AUDIENCE_SCREEN_ID {
-                w.output.window_id = Some(handle.window_id());
+    w.output.opening_windows.insert(screen_id.clone());
+    let screen = screen_id;
+    let opened = crate::ui::output_window::open(
+        slot,
+        route_slot,
+        screen.clone(),
+        main,
+        bounds,
+        fullscreen,
+        cx,
+    );
+    cx.spawn(async move |this, cx| {
+        match opened.await {
+            Ok((handle, _entity)) => {
+                let _ = this.update(cx, |w, cx| {
+                    w.output.opening_windows.remove(&screen);
+                    if wants_window(w, &screen, false) {
+                        if screen == AUDIENCE_SCREEN_ID {
+                            w.output.window_id = Some(handle.window_id());
+                        }
+                        w.output.windows.insert(screen.clone(), handle);
+                        log::info!("[output] the '{screen}' window is open");
+                    } else {
+                        // The operator turned the screen off while the
+                        // window was opening.
+                        let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+                    }
+                    // The other screens that were waiting for this open can
+                    // go ahead now; a route that changed kind gets the window
+                    // it asks for.
+                    sync_output_windows(w, cx);
+                    cx.notify();
+                });
             }
-            w.output.windows.insert(id.to_string(), handle);
-            log::info!("[output] the '{id}' window is open");
+            Err(e) => {
+                let _ = this.update(cx, |w, _cx| {
+                    w.output.opening_windows.remove(&screen);
+                    log::error!("[output] could not open the '{screen}' window: {e}");
+                    w.set_error(format!("Could not open the output window: {e}"));
+                });
+            }
         }
-        Err(e) => {
-            log::error!("[output] could not open the '{id}' window: {e}");
-            w.set_error(format!("Could not open the output window: {e}"));
+    })
+    .detach();
+}
+
+/// Whether an output still wants its window.
+///
+/// The answer can change while a window is opening: the operator can turn
+/// the output off, or change its route, before the platform has opened the
+/// window. `stage` says which window was asked for: the stage monitor is a
+/// different window from a plain output screen, so a route that changed
+/// kind must not bind the wrong one.
+fn wants_window(w: &MainWindow, id: &str, stage: bool) -> bool {
+    w.output.manager.get(id).is_some_and(|output| {
+        if !output.active || !matches!(output.output_type, OutputType::Window) {
+            return false;
         }
-    }
+        let routes = w.output.route_slot.read();
+        (output.content.resolve(&routes) == crate::output::ScreenKind::Stage) == stage
+    })
 }
 
 /// Close the real window of one of the output manager's screens.

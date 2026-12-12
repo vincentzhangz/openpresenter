@@ -91,6 +91,10 @@ pub fn import(src_path: &Path, media_dest_dir: &Path) -> Result<Presentation> {
         s
     };
     let mut presentation: Presentation = serde_json::from_str(&pres_json)?;
+    // A package written by an older build carries the label in the notes.
+    for slide in &mut presentation.slides {
+        slide.migrate_label();
+    }
 
     std::fs::create_dir_all(media_dest_dir)?;
     let mut extracted_map: std::collections::HashMap<String, PathBuf> =
@@ -198,6 +202,7 @@ mod tests {
             background: Background::Solid(Color::black()),
             transition: Transition::Cut,
             group: None,
+            label: None,
             notes: Some("Test note".to_string()),
             layers: Vec::new(),
             cues: Vec::new(),

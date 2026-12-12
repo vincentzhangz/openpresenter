@@ -107,7 +107,9 @@ fn http_start(w: &mut MainWindow, cx: &mut Context<MainWindow>) {
     if let Ok(port) = w.triggers.http_port_str.parse::<u16>() {
         w.triggers.manager.http_port = port;
     }
-    w.triggers.manager.start_http();
+    if let Err(e) = w.triggers.manager.start_http() {
+        w.set_error(e.to_string());
+    }
     cx.notify();
 }
 
@@ -129,8 +131,8 @@ pub(crate) fn http_port_changed(w: &mut MainWindow, s: String, cx: &mut Context<
             let was_running = w.triggers.manager.http_running;
             w.triggers.manager.stop_http();
             w.triggers.manager.http_port = port;
-            if was_running {
-                w.triggers.manager.start_http();
+            if was_running && let Err(e) = w.triggers.manager.start_http() {
+                w.set_error(e.to_string());
             }
         }
         persist_autostart(w);
@@ -150,7 +152,9 @@ fn osc_start(w: &mut MainWindow, cx: &mut Context<MainWindow>) {
     if let Ok(port) = w.triggers.osc_port_str.parse::<u16>() {
         w.triggers.manager.osc_port = port;
     }
-    w.triggers.manager.start_osc();
+    if let Err(e) = w.triggers.manager.start_osc() {
+        w.set_error(e.to_string());
+    }
     cx.notify();
 }
 
@@ -172,8 +176,8 @@ pub(crate) fn osc_port_changed(w: &mut MainWindow, s: String, cx: &mut Context<M
             let was_running = w.triggers.manager.osc_running;
             w.triggers.manager.stop_osc();
             w.triggers.manager.osc_port = port;
-            if was_running {
-                w.triggers.manager.start_osc();
+            if was_running && let Err(e) = w.triggers.manager.start_osc() {
+                w.set_error(e.to_string());
             }
         }
         persist_autostart(w);

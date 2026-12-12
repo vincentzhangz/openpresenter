@@ -1,7 +1,7 @@
 //! Business-logic layer.
 //!
 //! Services orchestrate repositories and domain types to perform use-cases.
-//! They contain **no iced / UI code** and are unit-testable in isolation, which
+//! They contain **no GPUI / UI code** and are unit-testable in isolation, which
 //! keeps the domain logic decoupled and maintainable: the UI calls into services
 //! and renders authoritative application state.
 

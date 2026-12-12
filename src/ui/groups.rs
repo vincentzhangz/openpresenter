@@ -53,13 +53,10 @@ pub const DEFAULT_GROUPS: [&str; 24] = [
 pub const DEFAULT_LABELS: [&str; 4] = ["Blank Slide", "Instrumental", "Repeat", "Spoken Word"];
 
 /// A group the operator added.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CustomGroup {
-    /// The group's name.
-    pub name: String,
-    /// The group's colour, as 0xRRGGBB.
-    pub color: u32,
-}
+///
+/// The type is the settings' own: a group is saved with the rest of the
+/// operator's environment, so there is one definition of what a group is.
+pub type CustomGroup = crate::config::SavedGroup;
 
 /// A group the operator can pick.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +82,24 @@ impl GroupsState {
     /// The state the app starts with.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The state the settings describe.
+    ///
+    /// The operator's own groups are saved, so they are there the next
+    /// morning: a vocabulary the app forgets is a vocabulary nobody uses.
+    pub fn from_config(config: &crate::config::GroupsConfig) -> Self {
+        Self {
+            custom: config.custom.clone(),
+            new_name: String::new(),
+        }
+    }
+
+    /// The settings that describe this state.
+    pub fn to_config(&self) -> crate::config::GroupsConfig {
+        crate::config::GroupsConfig {
+            custom: self.custom.clone(),
+        }
     }
 
     /// Every group the operator can pick: the standard set, then their own.
@@ -210,19 +225,32 @@ pub(crate) fn update(w: &mut MainWindow, msg: Message, cx: &mut Context<MainWind
                 // The name is cleared, so the operator can add the next one
                 // without clearing the field first.
                 w.groups.new_name.clear();
+                persist_groups(w);
             }
         }
         Message::RemoveGroup(name) => {
-            w.groups.remove(&name);
+            if w.groups.remove(&name) {
+                persist_groups(w);
+            }
         }
         Message::SetGroupColor(name, color) => {
-            w.groups.set_color(&name, color);
+            if w.groups.set_color(&name, color) {
+                persist_groups(w);
+            }
         }
         Message::SetLabel(label) => {
             set_slide_label(w, &label, cx);
         }
     }
     cx.notify();
+}
+
+/// Save the operator's own groups with the rest of the settings.
+fn persist_groups(w: &mut MainWindow) {
+    w.app_config.groups = w.groups.to_config();
+    if let Err(e) = w.app_config.save() {
+        w.set_error(format!("Failed to save settings: {e}"));
+    }
 }
 
 /// Put the group on the slide being edited.
@@ -245,42 +273,32 @@ fn set_slide_group(w: &mut MainWindow, group: &str, cx: &mut Context<MainWindow>
 
 /// Put the label on the slide being edited.
 ///
-/// The label is kept in the slide's notes, under a line of its own, so it
-/// travels with the slide and is not lost when the slide is saved.
+/// The label is a field of the slide, so it travels with the slide and is
+/// saved with it — and the operator's notes stay what the speaker reads.
 fn set_slide_label(w: &mut MainWindow, label: &str, cx: &mut Context<MainWindow>) {
-    let Some(slide) = w.get_current_slide_mut() else {
+    let label = label.trim();
+    let label = if label.is_empty() {
+        None
+    } else {
+        Some(label.to_string())
+    };
+    let Some(slide) = w.get_current_slide() else {
         return;
     };
-    let label = label.trim();
-    let mut notes = slide.notes.clone().unwrap_or_default();
-    // The label is the first line, and it is marked so it can be told from
-    // the operator's own notes.
-    notes = notes
-        .lines()
-        .filter(|line| !line.starts_with(LABEL_PREFIX))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !label.is_empty() {
-        notes = format!("{LABEL_PREFIX}{label}\n{notes}");
+    if slide.label == label {
+        return;
     }
     w.push_undo();
     if let Some(slide) = w.get_current_slide_mut() {
-        slide.notes = Some(notes.trim_start().to_string());
+        slide.label = label;
     }
     crate::ui::layers::save_current_slide(w, cx);
     cx.notify();
 }
 
-/// The mark that tells the operator's label from their notes.
-const LABEL_PREFIX: &str = "Label: ";
-
 /// The label a slide carries, if it has one.
 pub fn slide_label(slide: &crate::domain::Slide) -> Option<String> {
-    let notes = slide.notes.as_deref()?;
-    notes
-        .lines()
-        .find_map(|line| line.strip_prefix(LABEL_PREFIX))
-        .map(|label| label.trim().to_string())
+    slide.label.clone()
 }
 
 /// The groups and labels window.
@@ -617,5 +635,24 @@ mod tests {
         let red = ((verse.color >> 16) & 0xFF) as u8;
         let blue = (verse.color & 0xFF) as u8;
         assert!(blue > red, "a verse reads blue");
+    }
+
+    /// The groups the operator added are saved with the settings and come
+    /// back the next time the app starts.
+    #[test]
+    fn the_operators_groups_survive_a_restart() {
+        let mut state = GroupsState::new();
+        assert!(state.add(String::from("Sung")));
+        let config = state.to_config();
+
+        let restored = GroupsState::from_config(&config);
+        assert_eq!(restored.custom, state.custom);
+        assert_eq!(
+            restored
+                .all()
+                .last()
+                .map(|group| (group.name.clone(), group.color)),
+            Some((String::from("Sung"), state.custom[0].color))
+        );
     }
 }

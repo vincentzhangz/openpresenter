@@ -320,21 +320,31 @@ pub(crate) fn tick(w: &mut MainWindow, cx: &mut Context<MainWindow>) {
     }
 
     // The slide whose time is up is the one that goes live.
+    if let Some(index) = slide_at(&presentation, elapsed)
+        && index != w.presenting.slide_index
+    {
+        crate::ui::navigation::select_slide(w, index, cx);
+    }
+}
+
+/// The slide a timeline shows at `elapsed` seconds.
+///
+/// A slide with no time of its own waits for the operator, so it is stepped
+/// over: the timeline does not stop the show on a slide nobody gave a time
+/// to. The decision is pure so it can be checked without a window.
+pub(crate) fn slide_at(presentation: &crate::domain::Presentation, elapsed: u64) -> Option<usize> {
     let mut at = 0u64;
     for index in 0..presentation.slides.len() {
         let seconds = presentation.timeline.duration_for(index);
         if seconds == 0 {
-            // A slide with no time of its own waits for the operator.
             continue;
         }
         at += seconds;
         if elapsed < at {
-            if index != w.presenting.slide_index {
-                crate::ui::navigation::select_slide(w, index, cx);
-            }
-            return;
+            return Some(index);
         }
     }
+    None
 }
 
 #[cfg(test)]
@@ -351,6 +361,47 @@ mod tests {
         assert_eq!(timeline.start_of(1), 10);
         assert_eq!(timeline.start_of(2), 30);
         assert_eq!(timeline.total_secs(3), 30);
+    }
+
+    /// The show follows the clock: the slide whose time contains the elapsed
+    /// second is the one that is live.
+    #[test]
+    fn the_slide_follows_the_clock() {
+        let mut presentation = crate::domain::Presentation::new("Sunday".to_string());
+        presentation
+            .slides
+            .push(crate::domain::Slide::new_text("one".to_string()));
+        presentation
+            .slides
+            .push(crate::domain::Slide::new_text("two".to_string()));
+        presentation
+            .slides
+            .push(crate::domain::Slide::new_text("three".to_string()));
+        presentation.timeline.set_duration(0, 10);
+        presentation.timeline.set_duration(1, 20);
+        presentation.timeline.set_duration(2, 5);
+
+        assert_eq!(slide_at(&presentation, 0), Some(0));
+        assert_eq!(slide_at(&presentation, 9), Some(0));
+        assert_eq!(slide_at(&presentation, 10), Some(1));
+        assert_eq!(slide_at(&presentation, 29), Some(1));
+        assert_eq!(slide_at(&presentation, 30), Some(2));
+        assert_eq!(slide_at(&presentation, 35), None);
+    }
+
+    /// A slide nobody gave a time to does not hold the show.
+    #[test]
+    fn a_slide_with_no_time_is_stepped_over() {
+        let mut presentation = crate::domain::Presentation::new("Sunday".to_string());
+        presentation
+            .slides
+            .push(crate::domain::Slide::new_text("one".to_string()));
+        presentation
+            .slides
+            .push(crate::domain::Slide::new_text("two".to_string()));
+        presentation.timeline.set_duration(0, 10);
+
+        assert_eq!(slide_at(&presentation, 12), None);
     }
 
     /// A slide with no time of its own waits for the operator.

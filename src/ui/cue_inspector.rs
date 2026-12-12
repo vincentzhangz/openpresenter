@@ -9,7 +9,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, SharedString, div, px};
+use gpui_kit::{Context, Div, SharedString, Window, div, px};
 
 use crate::domain::Action;
 use crate::ui::main_window::MainWindow;
@@ -58,6 +58,10 @@ pub enum ActionKind {
     StartTimer,
     StopTimer,
     ResetTimer,
+    TriggerProp,
+    ApplyLook,
+    ShowMessage,
+    HideMessage,
 }
 
 impl ActionKind {
@@ -77,11 +81,15 @@ impl ActionKind {
             Self::StartTimer => "Start Timer",
             Self::StopTimer => "Stop Timer",
             Self::ResetTimer => "Reset Timer",
+            Self::TriggerProp => "Trigger Prop",
+            Self::ApplyLook => "Apply Look",
+            Self::ShowMessage => "Show Message",
+            Self::HideMessage => "Hide Message",
         }
     }
 
     /// Every action, in the order the editor shows them.
-    pub const ALL: [ActionKind; 13] = [
+    pub const ALL: [ActionKind; 17] = [
         ActionKind::NextSlide,
         ActionKind::PreviousSlide,
         ActionKind::GoToSlide,
@@ -95,10 +103,25 @@ impl ActionKind {
         ActionKind::StartTimer,
         ActionKind::StopTimer,
         ActionKind::ResetTimer,
+        ActionKind::TriggerProp,
+        ActionKind::ApplyLook,
+        ActionKind::ShowMessage,
+        ActionKind::HideMessage,
     ];
 
+    /// Whether the action carries a name the operator has to type.
+    pub fn needs_argument(&self) -> bool {
+        matches!(
+            self,
+            Self::TriggerProp | Self::ApplyLook | Self::ShowMessage
+        )
+    }
+
     /// The model's action for this choice.
-    pub fn to_action(&self) -> Action {
+    ///
+    /// The argument is the prop, look or message the action names; the
+    /// actions that carry none ignore it.
+    pub fn to_action(&self, argument: &str) -> Action {
         match self {
             Self::NextSlide => Action::NextSlide,
             Self::PreviousSlide => Action::PrevSlide,
@@ -115,14 +138,14 @@ impl ActionKind {
             Self::StartTimer => Action::StartTimer,
             Self::StopTimer => Action::StopTimer,
             Self::ResetTimer => Action::ResetTimer,
+            Self::TriggerProp => Action::TriggerProp(argument.to_string()),
+            Self::ApplyLook => Action::ApplyLook(argument.to_string()),
+            Self::ShowMessage => Action::ShowMessage(argument.to_string()),
+            Self::HideMessage => Action::HideMessage,
         }
     }
 
     /// The choice that matches a model's action.
-    ///
-    /// An action the editor has no choice for — a prop, a look, a message —
-    /// is not one of them: the operator picks the action from the list, so
-    /// an action that is not on the list is an action they cannot choose.
     pub fn from_action(action: &Action) -> Option<Self> {
         Some(match action {
             Action::NextSlide => Self::NextSlide,
@@ -138,11 +161,29 @@ impl ActionKind {
             Action::StartTimer => Self::StartTimer,
             Action::StopTimer => Self::StopTimer,
             Action::ResetTimer => Self::ResetTimer,
-            Action::TriggerProp(_)
-            | Action::ApplyLook(_)
-            | Action::ShowMessage(_)
-            | Action::HideMessage => return None,
+            Action::TriggerProp(_) => Self::TriggerProp,
+            Action::ApplyLook(_) => Self::ApplyLook,
+            Action::ShowMessage(_) => Self::ShowMessage,
+            Action::HideMessage => Self::HideMessage,
         })
+    }
+}
+
+/// The name an action carries, when it carries one.
+fn argument_of(action: &Action) -> &str {
+    match action {
+        Action::TriggerProp(name) | Action::ApplyLook(name) | Action::ShowMessage(name) => name,
+        _ => "",
+    }
+}
+
+/// The action with its name replaced.
+fn with_argument(action: &Action, argument: &str) -> Action {
+    match action {
+        Action::TriggerProp(_) => Action::TriggerProp(argument.to_string()),
+        Action::ApplyLook(_) => Action::ApplyLook(argument.to_string()),
+        Action::ShowMessage(_) => Action::ShowMessage(argument.to_string()),
+        other => other.clone(),
     }
 }
 
@@ -179,6 +220,12 @@ pub enum Message {
     EnabledChanged(bool),
     /// The operator picked a different action for the cue.
     ActionChanged(ActionKind),
+    /// The operator typed the name a prop, look or message action carries.
+    ArgumentChanged(String),
+    /// Add a cue to the slide being edited.
+    Add,
+    /// Remove one cue from the slide being edited.
+    Remove(usize),
     /// Open the list of the cues on one slide.
     OpenList(usize),
     /// Close the list of the cues.
@@ -188,6 +235,24 @@ pub enum Message {
 /// The cue the inspector is showing.
 pub fn selection(w: &MainWindow) -> CueSelection {
     w.cue_inspector
+}
+
+/// Write the selected cue into the inspector's fields.
+///
+/// The fields are a second copy of the model: a field that still held the
+/// previous cue's name would rename the wrong cue the moment the operator
+/// typed. A field being typed in is left alone by `sync_text_field`.
+pub(crate) fn sync_inputs(w: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
+    let (name, argument) = match w.cue_inspector.cue {
+        Some(index) => w
+            .get_current_slide()
+            .and_then(|slide| slide.cues.get(index))
+            .map(|cue| (cue.name.clone(), argument_of(&cue.action).to_string()))
+            .unwrap_or_default(),
+        None => (String::new(), String::new()),
+    };
+    crate::ui::components::sync_text_field(&w.cue_name_input, &name, window, cx);
+    crate::ui::components::sync_text_field(&w.cue_argument_input, &argument, window, cx);
 }
 
 /// Open the inspector on one cue.
@@ -228,10 +293,64 @@ pub(crate) fn update(w: &mut MainWindow, msg: Message, cx: &mut Context<MainWind
             edit_cue(w, |cue| cue.enabled = enabled, cx);
         }
         Message::ActionChanged(kind) => {
-            edit_cue(w, |cue| cue.action = kind.to_action(), cx);
+            edit_cue(
+                w,
+                |cue| cue.action = kind.to_action(argument_of(&cue.action)),
+                cx,
+            );
         }
+        Message::ArgumentChanged(argument) => {
+            edit_cue(
+                w,
+                |cue| cue.action = with_argument(&cue.action, &argument),
+                cx,
+            );
+        }
+        Message::Add => add_cue(w, cx),
+        Message::Remove(index) => remove_cue(w, index, cx),
     }
     cx.notify();
+}
+
+/// Add a cue to the slide being edited.
+///
+/// A new cue starts switched off: a cue that fires the moment it is created
+/// is a cue that changes the show before the operator has said what it does.
+fn add_cue(w: &mut MainWindow, cx: &mut Context<MainWindow>) {
+    if w.get_current_slide().is_none() {
+        return;
+    }
+    w.push_undo();
+    let Some(slide) = w.get_current_slide_mut() else {
+        return;
+    };
+    let mut cue =
+        crate::domain::Cue::new(format!("Cue {}", slide.cues.len() + 1), Action::ClearProps);
+    cue.enabled = false;
+    slide.cues.push(cue);
+    let index = slide.cues.len() - 1;
+    w.cue_inspector.cue = Some(index);
+    crate::ui::layers::save_current_slide(w, cx);
+}
+
+/// Remove one cue from the slide being edited.
+fn remove_cue(w: &mut MainWindow, index: usize, cx: &mut Context<MainWindow>) {
+    let count = match w.get_current_slide() {
+        Some(slide) if index < slide.cues.len() => slide.cues.len(),
+        _ => return,
+    };
+    w.push_undo();
+    if let Some(slide) = w.get_current_slide_mut() {
+        slide.cues.remove(index);
+    }
+    // The selection follows the cue that took the removed one's place, and
+    // closes when the slide has no cues left.
+    w.cue_inspector.cue = if count <= 1 {
+        None
+    } else {
+        Some(index.min(count - 2))
+    };
+    crate::ui::layers::save_current_slide(w, cx);
 }
 
 /// Change the cue the inspector is showing.
@@ -316,7 +435,6 @@ pub fn list_view(w: &mut MainWindow, cx: &mut Context<MainWindow>) -> Div {
                 .text_color(theme::c(theme::TEXT_MUTED))
                 .child("This slide has no cues"),
         );
-        return panel;
     }
 
     for (cue_index, cue) in cues.iter().enumerate() {
@@ -360,6 +478,20 @@ pub fn list_view(w: &mut MainWindow, cx: &mut Context<MainWindow>) -> Div {
                 ),
         );
     }
+    panel = panel.child(
+        div().flex().flex_row().gap(px(6.)).child(
+            Button::new("cue-list-add")
+                .label("+ Cue")
+                .secondary()
+                .xsmall()
+                .on_click(cx.listener(move |w, _, window, cx| {
+                    // The cue is added to the slide the list is showing,
+                    // so the operator does not have to select it first.
+                    crate::ui::slides::select_slide(w, index, cx);
+                    w.handle_message(RootMessage::CueInspector(Message::Add), window, cx);
+                })),
+        ),
+    );
     panel
 }
 
@@ -497,6 +629,34 @@ pub fn view(w: &mut MainWindow, cx: &mut Context<MainWindow>) -> Div {
                 );
             }
             panel = panel.child(actions);
+            if let Some(kind) = ActionKind::from_action(&cue.action)
+                && kind.needs_argument()
+            {
+                let label = match kind {
+                    ActionKind::TriggerProp => "Prop",
+                    ActionKind::ApplyLook => "Look",
+                    _ => "Message",
+                };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme::c(theme::TEXT_SECONDARY))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .child(Input::new(&w.cue_argument_input.clone())),
+                        ),
+                );
+            }
         }
         CueTab::Audio => {
             // The cue carries one delay, and the sound waits for it: a cue
@@ -536,6 +696,37 @@ pub fn view(w: &mut MainWindow, cx: &mut Context<MainWindow>) -> Div {
             ));
         }
     }
+
+    // The operator reaches a cue here or not at all: a cue the panel cannot
+    // create is a cue the operator has to write by hand.
+    panel = panel.child(
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .child(
+                Button::new("cue-add")
+                    .label("+ Cue")
+                    .secondary()
+                    .xsmall()
+                    .on_click(cx.listener(|w, _, window, cx| {
+                        w.handle_message(RootMessage::CueInspector(Message::Add), window, cx);
+                    })),
+            )
+            .child(
+                Button::new("cue-remove")
+                    .label("Remove")
+                    .secondary()
+                    .xsmall()
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.handle_message(
+                            RootMessage::CueInspector(Message::Remove(index)),
+                            window,
+                            cx,
+                        );
+                    })),
+            ),
+    );
 
     panel
 }
@@ -618,7 +809,7 @@ mod tests {
     #[test]
     fn every_action_maps_to_the_model() {
         for kind in ActionKind::ALL {
-            let action = kind.to_action();
+            let action = kind.to_action("example");
             assert_eq!(
                 ActionKind::from_action(&action),
                 Some(kind),
@@ -628,16 +819,28 @@ mod tests {
         }
     }
 
-    /// An action the editor has no choice for is not offered.
+    /// The actions that carry a name keep it, so switching between a prop, a
+    /// look and a message does not erase what the operator typed.
     #[test]
-    fn an_action_the_editor_has_no_choice_for_is_not_offered() {
-        assert_eq!(
-            ActionKind::from_action(&Action::TriggerProp(String::from("logo"))),
-            None
-        );
-        assert_eq!(
-            ActionKind::from_action(&Action::ApplyLook(String::from("default"))),
-            None
-        );
+    fn an_actions_argument_is_kept() {
+        let prop = ActionKind::TriggerProp.to_action("lower third");
+        assert_eq!(argument_of(&prop), "lower third");
+
+        let switched = with_argument(&prop, "logo");
+        assert_eq!(switched, Action::TriggerProp(String::from("logo")));
+
+        let look = Action::ApplyLook(String::from("default"));
+        assert_eq!(argument_of(&with_argument(&look, "sunday")), "sunday");
+        assert_eq!(argument_of(&look), "default");
+    }
+
+    /// Only the actions that name something ask for a name.
+    #[test]
+    fn only_named_actions_need_an_argument() {
+        assert!(ActionKind::TriggerProp.needs_argument());
+        assert!(ActionKind::ApplyLook.needs_argument());
+        assert!(ActionKind::ShowMessage.needs_argument());
+        assert!(!ActionKind::NextSlide.needs_argument());
+        assert!(!ActionKind::HideMessage.needs_argument());
     }
 }

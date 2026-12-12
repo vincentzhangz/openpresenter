@@ -79,6 +79,12 @@ impl PresentationRepository {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
                     .map_err(|e| anyhow!("row deserialization failed: {e}"))?;
+                // A label older builds wrote into the notes moves onto its
+                // own field, so it is not read out as something the speaker
+                // says.
+                for slide in &mut pres.slides {
+                    slide.migrate_label();
+                }
             }
             Ok(presentations)
         })
@@ -112,6 +118,11 @@ impl PresentationRepository {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(|e| anyhow!("row deserialization failed: {e}"))?;
+            // A label older builds wrote into the notes moves onto its own
+            // field, so it is not read out as something the speaker says.
+            for slide in &mut presentation.slides {
+                slide.migrate_label();
+            }
             Ok(presentation)
         })
     }

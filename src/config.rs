@@ -34,6 +34,9 @@ pub struct Config {
     /// The labels a slide carries.
     #[serde(default)]
     pub slide_labels: SlideLabelsConfig,
+    /// The groups the operator added.
+    #[serde(default)]
+    pub groups: GroupsConfig,
     /// The recording presets.
     #[serde(default)]
     pub capture: CaptureConfig,
@@ -136,6 +139,27 @@ pub struct SlideLabelsConfig {
     /// The label a new slide is given.
     #[serde(default)]
     pub default_label: String,
+}
+
+/// A group the operator added, saved with the rest of the settings.
+///
+/// The groups are the operator's own vocabulary for a service, so a group
+/// that is only in the running window is a group they have to add again the
+/// next morning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedGroup {
+    /// The group's name.
+    pub name: String,
+    /// The group's colour, as 0xRRGGBB.
+    pub color: u32,
+}
+
+/// The groups the operator added.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GroupsConfig {
+    /// The operator's own groups, in the order they were added.
+    #[serde(default)]
+    pub custom: Vec<SavedGroup>,
 }
 
 /// A named set of recording settings.
@@ -434,6 +458,7 @@ impl Default for Config {
             audio: AudioConfig::default(),
             updates: UpdateConfig::default(),
             slide_labels: SlideLabelsConfig::default(),
+            groups: GroupsConfig::default(),
             capture: CaptureConfig::default(),
             db_path: default_db_path(),
             ndi: NdiConfig::default(),
@@ -696,6 +721,7 @@ mod tests {
             audio: AudioConfig::default(),
             updates: UpdateConfig::default(),
             slide_labels: SlideLabelsConfig::default(),
+            groups: GroupsConfig::default(),
             db_path: std::path::PathBuf::from("/tmp/somewhere/library.db"),
             ndi: NdiConfig {
                 source_name: "Church Stream".to_string(),
@@ -798,6 +824,7 @@ mod tests {
             audio: AudioConfig::default(),
             updates: UpdateConfig::default(),
             slide_labels: SlideLabelsConfig::default(),
+            groups: GroupsConfig::default(),
             db_path: std::path::PathBuf::from("/tmp/library.db"),
             ndi: NdiConfig::default(),
             output: OutputConfig::default(),

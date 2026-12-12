@@ -71,6 +71,7 @@ fn sample_presentation() -> Presentation {
             } else {
                 None
             },
+            label: None,
             notes: None,
             layers: Vec::new(),
             cues: Vec::new(),

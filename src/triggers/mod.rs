@@ -55,21 +55,32 @@ impl TriggerManager {
         self.sender.clone()
     }
 
-    pub fn start_http(&mut self) {
+    /// Start the HTTP listener.
+    ///
+    /// The socket is bound before the task is spawned, so a port that is
+    /// taken is reported to the operator instead of leaving a panel that
+    /// says the server is running when it is not.
+    pub fn start_http(&mut self) -> Result<(), anyhow::Error> {
         if self.http_running {
-            return;
+            return Ok(());
         }
+        let listener = http::bind(self.http_port).map_err(|e| {
+            anyhow::anyhow!(
+                "The HTTP listener cannot use port {}: {e}. Another program may already be using it.",
+                self.http_port
+            )
+        })?;
         let sender = self.sender.clone();
-        let port = self.http_port;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let handle = tokio::spawn(async move {
-            if let Err(e) = http::run_server(port, sender, shutdown_rx).await {
+            if let Err(e) = http::serve(listener, sender, shutdown_rx).await {
                 log::error!("[triggers/http] server error: {e}");
             }
         });
         self.http_handle = Some(handle);
         self.http_shutdown = Some(shutdown_tx);
         self.http_running = true;
+        Ok(())
     }
 
     pub fn stop_http(&mut self) {
@@ -82,19 +93,30 @@ impl TriggerManager {
         self.http_running = false;
     }
 
-    pub fn start_osc(&mut self) {
+    /// Start the OSC listener.
+    ///
+    /// The socket is bound before the task is spawned, so a port that is
+    /// taken is reported to the operator instead of a panel that claims a
+    /// listener that does not exist.
+    pub fn start_osc(&mut self) -> Result<(), anyhow::Error> {
         if self.osc_running {
-            return;
+            return Ok(());
         }
+        let socket = osc::bind(self.osc_port).map_err(|e| {
+            anyhow::anyhow!(
+                "The OSC listener cannot use port {}: {e}. Another program may already be using it.",
+                self.osc_port
+            )
+        })?;
         let sender = self.sender.clone();
-        let port = self.osc_port;
         let handle = tokio::spawn(async move {
-            if let Err(e) = osc::run_listener(port, sender).await {
+            if let Err(e) = osc::run_listener(socket, sender).await {
                 log::error!("[triggers/osc] listener error: {e}");
             }
         });
         self.osc_handle = Some(handle);
         self.osc_running = true;
+        Ok(())
     }
 
     pub fn stop_osc(&mut self) {

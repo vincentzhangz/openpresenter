@@ -50,8 +50,6 @@ pub enum Message {
     PresentingPrevSlide,
     ShowSlidesCursorMoved(Point<f32>),
     ShowSlideContextMenu(usize),
-    ShowSlideGroupSubmenu,
-    ShowSlideCueSubmenu,
     ShowSlideTransitionSubmenu,
     HideSlideContextMenu,
     ShowRailContextMenu(RailContextTarget),

@@ -474,12 +474,15 @@ fn drive(
 }
 
 /// Open the stage monitor window.
+///
+/// The open is asynchronous — the platform opens the window on its own
+/// schedule — so the caller gets the window's handle when it is there.
 pub(crate) fn open(
     slot: Arc<StageSlot>,
     main: Entity<MainWindow>,
     bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
     cx: &mut App,
-) -> anyhow::Result<AnyWindowHandle> {
+) -> gpui_kit::Task<anyhow::Result<(AnyWindowHandle, Entity<StageWindow>)>> {
     let options = gpui_kit::WindowOptions {
         window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui_kit::TitlebarOptions {
@@ -493,8 +496,7 @@ pub(crate) fn open(
         ..Default::default()
     };
 
-    let (handle, _entity) = gpui_kit::open_window(options, cx, move |_window, cx| {
+    gpui_kit::open_window(options, cx, move |_window, cx| {
         cx.new(|cx| StageWindow::new(Arc::clone(&slot), main.clone(), cx))
-    })?;
-    Ok(handle)
+    })
 }
